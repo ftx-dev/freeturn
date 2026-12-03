@@ -1,7 +1,6 @@
 version: '3'
 
 vars:
-  BINARIES: client server
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo dev
   LDFLAGS: -s -w -checklinkname=0 -X main.version={{.VERSION}}
@@ -20,8 +19,8 @@ tasks:
   build:
     desc: Build host binaries (client + server) to dist/
     cmds:
-      - for: { var: BINARIES }
-        cmd: go build -ldflags "{{.LDFLAGS}}" -trimpath -o dist/{{.ITEM}} ./cmd/{{.ITEM}}
+      - go build -ldflags "-s -w -checklinkname=0" -trimpath -o dist/client ./cmd/client
+      - go build -ldflags "{{.LDFLAGS}}" -trimpath -o dist/server ./cmd/server
 
   build:all:
     desc: Cross-compile all targets via goreleaser snapshot
@@ -51,7 +50,7 @@ tasks:
         -target android/arm64,android/arm
         -androidapi 24
         -javapkg com.freeturn.core
-        -ldflags "-checklinkname=0 -s -w -X github.com/samosvalishe/free-turn-proxy/mobile.version={{.VERSION}}"
+        -ldflags "-checklinkname=0 -s -w"
     cmds:
       - rm -rf dist/freeturn.aar dist/freeturn-sources.jar
       - mkdir -p dist

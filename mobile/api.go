@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/samosvalishe/free-turn-proxy/internal/client"
 	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk"
@@ -43,9 +44,7 @@ var ErrTunnelRequiresStartTunnel = errors.New("tunnel mode requires StartTunnel 
 // принятый fd остался бы установленным вхолостую, а трафик устройства - в чёрной дыре.
 var ErrTCPModeRequiresStart = errors.New("proxy mode tcp requires Start without a tun fd")
 
-var version = "dev"
-
-func Version() string { return version }
+func Version() string { return client.Version }
 
 type live struct {
 	sess      *session.Session

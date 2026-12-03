@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/samosvalishe/free-turn-proxy/internal/client"
 	"github.com/samosvalishe/free-turn-proxy/internal/clientid"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
@@ -21,9 +22,6 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
 	"github.com/samosvalishe/free-turn-proxy/internal/wire/rtpopus"
 )
-
-// version is populated at build time via -ldflags "-X main.version=...".
-var version = "dev"
 
 func main() {
 	args := resolveSubArgs(os.Args[1:])
@@ -46,7 +44,7 @@ func main() {
 	}
 
 	logger := logx.New(cfg.Log.Debug)
-	logger.Infof("Free Turn Proxy client version=%s", version)
+	logger.Infof("Free Turn Proxy client version=%s", client.Version)
 
 	idPaths := clientid.DefaultPaths()
 	id, persisted, err := clientid.Resolve(cfg.ClientID, idPaths)
