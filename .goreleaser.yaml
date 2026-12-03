@@ -141,7 +141,7 @@ changelog:
       - 'Merge branch'
 
 release:
-  prerelease: auto
+  prerelease: false
   mode: replace
   draft: false
   name_template: "{{ .ProjectName }} {{ .Version }}"
