@@ -100,7 +100,7 @@ checksum:
   extra_files:
     - glob: '{{ if not .IsSnapshot }}mobile-dist/freeturn.aar{{ end }}'
     - glob: '{{ if not .IsSnapshot }}mobile-dist/freeturn-sources.jar{{ end }}'
-    - glob: '{{ if not .IsSnapshot }}mobile-dist/Mobile.xcframework.zip{{ end }}'
+    - glob: '{{ if and (not .IsSnapshot) (eq (envOrDefault "WITH_IOS" "true") "true") }}mobile-dist/Mobile.xcframework.zip{{ end }}'
     - glob: scripts/install.sh
 
 sboms:
@@ -148,7 +148,7 @@ release:
   extra_files:
     - glob: '{{ if not .IsSnapshot }}mobile-dist/freeturn.aar{{ end }}'
     - glob: '{{ if not .IsSnapshot }}mobile-dist/freeturn-sources.jar{{ end }}'
-    - glob: '{{ if not .IsSnapshot }}mobile-dist/Mobile.xcframework.zip{{ end }}'
+    - glob: '{{ if and (not .IsSnapshot) (eq (envOrDefault "WITH_IOS" "true") "true") }}mobile-dist/Mobile.xcframework.zip{{ end }}'
     # Android-приложение стримит этот скрипт по SSH: версия RPC = версия релиза.
     - glob: scripts/install.sh
 
