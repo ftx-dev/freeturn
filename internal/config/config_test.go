@@ -408,6 +408,32 @@ func TestParseClient_KCPFlagsRequireTCPMode(t *testing.T) {
 	}
 }
 
+func TestParseClient_ProviderOK(t *testing.T) {
+	c, err := ParseClient([]string{
+		"-peer", "1.2.3.4:5000", "-provider", "ok",
+		"-links", "https://ok.ru/joincall/AAA?x=1,https://ok.ru/joincall/BBB",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ok provider: %v", err)
+	}
+	if c.Provider.Name != ProviderOK {
+		t.Errorf("provider = %q, want %q", c.Provider.Name, ProviderOK)
+	}
+	if strings.Join(c.VK.Links, ",") != "AAA,BBB" {
+		t.Errorf("links = %v, want [AAA BBB] (joincall/ code must be extracted)", c.VK.Links)
+	}
+	if c.TURN.N != DefaultStreams {
+		t.Errorf("TURN.N = %d, want relay default %d", c.TURN.N, DefaultStreams)
+	}
+}
+
+func TestParseClient_ProviderOKRequiresLink(t *testing.T) {
+	_, err := ParseClient([]string{"-peer", "1.2.3.4:5000", "-provider", "ok"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "call link") {
+		t.Fatalf("ok without links: want call-link error, got %v", err)
+	}
+}
+
 func TestParseClient_ProviderDirect(t *testing.T) {
 	c, err := ParseClient([]string{"-peer", "1.2.3.4:5000", "-provider", "direct"}, io.Discard)
 	if err != nil {
