@@ -71,6 +71,10 @@ const (
 	ProviderVK     = "vk"
 	ProviderOK     = "ok"
 	ProviderDirect = "direct"
+
+	// Сервисы звонков для -provider-origin: выбирают реле-провайдер.
+	OriginVK = "vk.ru"
+	OriginOK = "ok.ru"
 )
 
 // relayProvider сообщает, идёт ли трафик через TURN-реле сервиса звонков (vk/ok),

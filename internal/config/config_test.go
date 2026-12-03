@@ -447,3 +447,43 @@ func TestParseClient_ProviderDirect(t *testing.T) {
 		t.Fatalf("explicit -n: %v, n=%d", err, c.TURN.N)
 	}
 }
+
+func TestParseClient_ProviderOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		want    string
+		wantErr string
+	}{
+		{[]string{"-provider-origin", "ok.ru", "-links", "https://ok.ru/joincall/AAA"}, ProviderOK, ""},
+		{[]string{"--provider-origin=vk.ru", "-links", "https://vk.ru/call/join/AAA"}, ProviderVK, ""},
+		{[]string{"-provider", "ok", "-provider-origin", "VK.RU", "-links", "https://vk.ru/call/join/AAA"}, ProviderVK, ""},
+		{[]string{"-provider", "direct", "-provider-origin", "ok.ru"}, "", "requires relay mode"},
+		{[]string{"-provider-origin", "ya.ru", "-links", "X"}, "", "invalid -provider-origin"},
+	} {
+		c, err := ParseClient(append([]string{"-peer", "1.2.3.4:5000"}, tc.args...), io.Discard)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%v: want error %q, got %v", tc.args, tc.wantErr, err)
+			}
+			continue
+		}
+		if err != nil || c.Provider.Name != tc.want || len(c.VK.Links) != 1 || c.VK.Links[0] != "AAA" {
+			t.Errorf("%v: got %+v, %v; want provider %q with link AAA", tc.args, c, err, tc.want)
+		}
+	}
+}
+
+func TestParseClientJSON_ProviderOrigin(t *testing.T) {
+	c, err := ParseClientJSON([]byte(`{"peer":"1.2.3.4:5000","providerOrigin":"ok.ru","vk":{"links":["https://ok.ru/joincall/AAA"]}}`), "")
+	if err != nil || c.Provider.Name != ProviderOK || len(c.VK.Links) != 1 || c.VK.Links[0] != "AAA" {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	// Повторный разбор через ClientArgs даёт тот же конфиг: origin уже свёрнут в provider.
+	again, err := ParseClient(ClientArgs(c), io.Discard)
+	if err != nil || again.Provider.Name != ProviderOK || again.VK.Links[0] != "AAA" {
+		t.Fatalf("round-trip: %+v, %v", again, err)
+	}
+	if _, err := ParseClientJSON([]byte(`{"peer":"1.2.3.4:5000","provider":"direct","providerOrigin":"ok.ru"}`), ""); err == nil {
+		t.Fatal("providerOrigin with direct must be rejected")
+	}
+}
