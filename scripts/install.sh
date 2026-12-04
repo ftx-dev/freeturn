@@ -654,6 +654,22 @@ ft_version() {
     else image_tag; fi
 }
 
+# Чья сборка стоит: ftx - этот репозиторий, upstream - родительский (приложение предложит
+# обновиться). Бинарь форка отвечает на -version, родительский падает на неизвестном флаге.
+ft_origin() {
+    local v="" t=""
+    command -v timeout >/dev/null 2>&1 && t="timeout 5"
+    if [ "$INSTALL_METHOD" = systemd ] || [ "$VERSION" = local ]; then
+        v=$($t "$BIN" -version 2>/dev/null || true)
+    else
+        case "$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)" in
+            "$IMAGE"|"$IMAGE":*) echo ftx; return ;;
+        esac
+    fi
+    # <fork>-<upstream> (2.2-5.0.0) у релиза, dev у локальной сборки.
+    if [[ "$v" =~ ^[0-9]+\.[0-9]+-[0-9] ]] || [ "$v" = dev ]; then echo ftx; else echo upstream; fi
+}
+
 ft_logs() {
     if [ "$INSTALL_METHOD" = systemd ]; then
         journalctl -u "$SERVICE" -n "$1" --no-pager -o short-iso 2>/dev/null || true
@@ -1198,6 +1214,7 @@ cmd_probe() {
     if [ -f "$CONF_FILE" ]; then
         d_str method "$INSTALL_METHOD"
         d_str version "$(ft_version)"
+        [ "$installed" = true ] && d_str origin "$(ft_origin)"
         d_raw config "$(config_json)"
     fi
     ok

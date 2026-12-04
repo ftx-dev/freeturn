@@ -29,6 +29,11 @@ import (
 var version = "dev"
 
 func main() {
+	// install.sh probe отличает сборку форка от родительской по наличию -version.
+	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Println(version)
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "clients" {
 		handleClientsCommand(os.Args[2:])
 		return
