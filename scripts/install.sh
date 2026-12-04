@@ -639,7 +639,7 @@ server_argv() {
     if [ -n "$TELEMOST_LINK" ]; then printf '%s\n' -telemost-link "$TELEMOST_LINK"; fi
 }
 
-# local - свой бинарь поверх образа latest (рантайм из образа, /app/server подменён).
+# Docker: свой бинарь поверх образа (рантайм из образа, /app/server подменён).
 image_tag() { case "$VERSION" in latest|local) echo latest ;; *) echo "${VERSION#v}" ;; esac; }
 
 ft_installed() {
@@ -744,10 +744,10 @@ docker_apply() {
     local ref="$IMAGE:$(image_tag)" argv mount=()
     step "Загрузка образа $ref" docker pull "$ref" \
         || docker image inspect "$ref" >/dev/null 2>&1 || fail docker_failed "docker pull $ref"
-    if [ "$VERSION" = local ]; then
-        binary_ensure
-        mount=(-v "$BIN:/app/server:ro")
-    fi
+    # Бинарь всегда из релиза (sha256 по checksums.txt), образ - только рантайм: образ
+    # latest публикуется не каждым релизом и мог отстать от флагов server_argv.
+    binary_ensure
+    mount=(-v "$BIN:/app/server:ro")
     mapfile -t argv < <(server_argv)
     docker run -d --name "$CONTAINER" --network host --restart unless-stopped \
         -v "$AUTH_DIR:$AUTH_DIR:ro" ${mount[@]+"${mount[@]}"} --entrypoint /app/server "$ref" "${argv[@]}" >/dev/null \
