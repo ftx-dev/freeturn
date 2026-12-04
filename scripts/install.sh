@@ -635,6 +635,8 @@ server_argv() {
     if [ "$OBF_PROFILE" != none ]; then printf '%s\n' -obf-profile "$OBF_PROFILE" -obf-key "$OBF_KEY"; fi
     # shellcheck disable=SC2086
     if [ "$PROXY_MODE" = tcp ] && [ -n "$KCP_ARGS" ]; then printf '%s\n' $KCP_ARGS; fi
+    # Непустая ссылка Телемоста: сервер входит участником во встречу вместо UDP-прослушивания.
+    if [ -n "$TELEMOST_LINK" ]; then printf '%s\n' -telemost-link "$TELEMOST_LINK"; fi
 }
 
 # local - свой бинарь поверх образа latest (рантайм из образа, /app/server подменён).
@@ -1245,6 +1247,9 @@ cmd_telemost_link() {
     require_conf
     with_lock
     save_config
+    # Сервер несёт трафик через эту встречу - новую ссылку он подхватит только
+    # перезапуском (вход в другую встречу), поэтому переприменяем конфиг.
+    ft_installed && ft_apply
     d_str telemost_link "$TELEMOST_LINK"
     ok
 }
