@@ -11,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bogdanfinn/websocket"
@@ -26,10 +27,25 @@ import (
 //
 // Несущий кодек - VP8: каждый RTP-пакет это "ключевой кадр" (SFU по нему начинает
 // форвард), за заголовком кадра лежит наш фрейм: датаграмма, порезанная на фрагменты.
+//
+// Встреча - широковещательная шина: видео каждого участника получают все. Поэтому у
+// фрейма есть отправитель и получатель: клиент шлёт серверу (dst=0) и берёт только
+// адресованное ему, сервер берёт dst=0 и разводит клиентов по src (см. ListenGoloom).
 
 const (
-	goloomMaxFragData = 1000 // байт наших данных в одном RTP-пакете
+	goloomMaxFragData = 1360 // данных в RTP-пакете: WG-пакет (MTU 1280 + DTLS ≈ 1340) - один пакет
 	goloomReasmLimit  = 64   // сколько недособранных датаграмм держим до эвикта
+	goloomHdrLen      = 14   // src(4) dst(4) id(2) idx(1) cnt(1) len(2)
+	goloomMaxPeers    = 64   // клиентов на один сервер; лишних новых отбрасываем
+
+	// Сигнальный протокол встречи (цифры с веб-клиента и goloom-server): без
+	// app-пинга SFU закрывает ws (4008), без телеметрии энкодера перестаёт форвардить
+	// видео, а подписка на слоты истекает ~45 с после последнего setSlots.
+	goloomPingEvery      = 5 * time.Second
+	goloomDeadAfter      = 30 * time.Second // ни одного кадра - ws мёртв, переподключаемся
+	goloomTelemetryEvery = 20 * time.Second
+	goloomSlotsEvery     = 10 * time.Second
+	goloomSlots          = 12 // больше SFU не даёт: ~12 видимых участников на встречу
 )
 
 // vp8Keyframe: VP8 payload-дескриптор (S=1,PID=0) + заголовок ключевого кадра 320x240.
@@ -70,7 +86,9 @@ func newGoloomAPI() (*webrtc.API, error) {
 	if err := webrtc.RegisterDefaultInterceptors(m, i); err != nil {
 		return nil, err
 	}
-	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i)), nil
+	se := webrtc.SettingEngine{}
+	se.SetNet(newProtectedNet())
+	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i), webrtc.WithSettingEngine(se)), nil
 }
 
 func goloomICEMsg(cand *webrtc.ICECandidate, target string) map[string]any {
@@ -99,6 +117,11 @@ type goloomAddr struct{ room string }
 func (a goloomAddr) Network() string { return "goloom" }
 func (a goloomAddr) String() string  { return a.room }
 
+type datagram struct {
+	src uint32
+	b   []byte
+}
+
 type partialDatagram struct {
 	frags map[uint8][]byte
 	count uint8
@@ -117,16 +140,33 @@ type Session struct {
 	vmid  string
 	room  string
 
-	in     chan []byte
+	self   uint32 // наш адрес во встрече (случайный, ненулевой)
+	server bool   // принимает dst=0 от клиентов вместо адресованного себе
+
+	in     chan datagram
 	closed chan struct{}
 	once   sync.Once
+	cause  error // почему сессия закрылась (до close(closed))
 
-	wseq uint16
-	wts  uint32
-	wid  uint16
+	leaveUID string        // uid отправленного leave; ack закрывает leaveAck
+	leaveAck chan struct{} // под wmu
+
+	wmuRTP sync.Mutex
+	wseq   uint16
+	wts    uint32
+	wid    uint16
+
+	lastRecv  atomic.Int64 // unix-нс последнего кадра ws (watchdog)
+	txPackets atomic.Uint64
+	txBytes   atomic.Uint64
+	slotKey   atomic.Int64
 
 	rmu   sync.Mutex
-	reasm map[uint16]*partialDatagram
+	reasm map[uint64]*partialDatagram
+
+	pmu     sync.Mutex
+	peers   map[uint32]*peerConn
+	accepts chan *peerConn
 
 	dmu      sync.Mutex
 	readDead time.Time
@@ -164,6 +204,21 @@ func readGoloomServerHello(ws *websocket.Conn) ([]webrtc.ICEServer, string, erro
 // JoinGoloom входит во встречу Телемоста участником и возвращает датаграммный канал.
 // link - ссылка вида https://telemost.yandex.ru/j/<code>; name - отображаемое имя.
 func JoinGoloom(ctx context.Context, httpClient *http.Client, link, name string) (*Session, error) {
+	return joinGoloom(ctx, httpClient, link, name, false)
+}
+
+// ListenGoloom входит во встречу сервером: клиенты приходят через Accept, каждый -
+// отдельный net.PacketConn (по своему адресу во встрече).
+func ListenGoloom(ctx context.Context, httpClient *http.Client, link, name string) (*Session, error) {
+	s, err := joinGoloom(ctx, httpClient, link, name, true)
+	if err != nil {
+		return nil, err
+	}
+	go s.demux()
+	return s, nil
+}
+
+func joinGoloom(ctx context.Context, httpClient *http.Client, link, name string, server bool) (*Session, error) {
 	code := joinCode(link)
 	if code == "" {
 		return nil, ErrInvalidJoinLink
@@ -188,15 +243,85 @@ func JoinGoloom(ctx context.Context, httpClient *http.Client, link, name string)
 	}
 	s := &Session{
 		ws: ws, api: api, room: conn.RoomID,
-		in: make(chan []byte, 256), closed: make(chan struct{}),
-		reasm: make(map[uint16]*partialDatagram),
+		self: randomPeerID(), server: server,
+		in: make(chan datagram, 256), closed: make(chan struct{}),
+		reasm:   make(map[uint64]*partialDatagram),
+		peers:   make(map[uint32]*peerConn),
+		accepts: make(chan *peerConn, 16),
 	}
 	if err := s.handshake(conn, name); err != nil {
-		_ = ws.Close()
+		s.Close()
 		return nil, err
 	}
+	s.lastRecv.Store(time.Now().UnixNano())
 	go s.readLoop()
+	go s.keepalive()
 	return s, nil
+}
+
+func randomPeerID() uint32 {
+	for {
+		if id := uuid.New().ID(); id != 0 {
+			return id
+		}
+	}
+}
+
+// keepalive ведёт себя как веб-клиент: app-пинг, телеметрия энкодера и продление
+// подписки на слоты. Живость - по входящим кадрам: тишина дольше goloomDeadAfter
+// значит молча оборванный ws.
+func (s *Session) keepalive() {
+	ping := time.NewTicker(goloomPingEvery)
+	tel := time.NewTicker(goloomTelemetryEvery)
+	defer ping.Stop()
+	defer tel.Stop()
+	burst := []time.Duration{3 * time.Second, 8 * time.Second, 15 * time.Second}
+	slots := time.NewTimer(burst[0])
+	defer slots.Stop()
+	start := time.Now()
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-ping.C:
+			if since := time.Since(time.Unix(0, s.lastRecv.Load())); since > goloomDeadAfter {
+				s.closeWith(fmt.Errorf("goloom: нет кадров %s", since.Truncate(time.Second)))
+				return
+			}
+			s.send(map[string]any{"uid": uuid.NewString(), "ping": map[string]any{}})
+		case <-tel.C:
+			s.send(map[string]any{"uid": uuid.NewString(), "telemetry": s.telemetry()})
+		case <-slots.C:
+			s.requestVideoSlots()
+			next := goloomSlotsEvery
+			for _, d := range burst {
+				if el := time.Since(start); el < d {
+					next = d - el
+					break
+				}
+			}
+			slots.Reset(next)
+		}
+	}
+}
+
+// telemetry - getStats() живого видеопаблишера из реальных счётчиков отправки.
+func (s *Session) telemetry() map[string]any {
+	ts := float64(time.Now().UnixNano()) / 1e6
+	pkts, bytes := s.txPackets.Load(), s.txBytes.Load()
+	enc := func(v map[string]any) string { b, _ := json.Marshal(v); return string(b) }
+	return map[string]any{
+		"publisherRawStatsReport": []string{
+			enc(map[string]any{"id": "COV0", "timestamp": ts, "type": "codec", "payloadType": 96, "mimeType": "video/VP8", "clockRate": 90000}),
+			enc(map[string]any{"id": "OTV0", "timestamp": ts, "type": "outbound-rtp", "kind": "video", "mediaType": "video",
+				"mid": s.vmid, "active": true, "bytesSent": bytes, "packetsSent": pkts, "headerBytesSent": pkts * 12,
+				"framesEncoded": pkts, "framesSent": pkts, "keyFramesEncoded": pkts/50 + 1,
+				"frameWidth": 1280, "frameHeight": 720, "qualityLimitationReason": "none"}),
+			enc(map[string]any{"id": "T01", "timestamp": ts, "type": "transport", "bytesSent": bytes, "dtlsState": "connected"}),
+		},
+		"subscriberRawStatsReport": []string{}, "roomAgentRawStatsReport": []string{},
+		"eventsReport": []string{}, "customStats": []string{},
+	}
 }
 
 func (s *Session) send(v any) {
@@ -244,7 +369,7 @@ func (s *Session) handshake(conn connectionResponse, name string) error {
 	if err != nil {
 		return err
 	}
-	s.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "freeturn")
+	s.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", name)
 	if err != nil {
 		return err
 	}
@@ -252,6 +377,16 @@ func (s *Session) handshake(conn connectionResponse, name string) error {
 	if err != nil {
 		return err
 	}
+	// RTCP паблишера надо читать: через это чтение интерцепторы pion отвечают на NACK
+	// ретрансмитом. Без него каждый потерянный фрагмент рвёт всю датаграмму.
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			if _, _, rerr := vtr.Sender().Read(buf); rerr != nil {
+				return
+			}
+		}
+	}()
 	s.pub.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
 			s.send(goloomICEMsg(c, "PUBLISHER"))
@@ -281,34 +416,42 @@ func (s *Session) declareVideoTrack() {
 	}})
 }
 
+// requestVideoSlots: видео (= данные) приходит только от участников в слотах. Ключ
+// растёт - SFU считает каждый запрос новейшей раскладкой.
 func (s *Session) requestVideoSlots() {
-	slots := make([]map[string]any, 12)
+	slots := make([]map[string]any, goloomSlots)
 	for i := range slots {
-		if i < 4 {
-			slots[i] = map[string]any{"width": 640, "height": 480}
-		} else {
-			slots[i] = map[string]any{"width": 0, "height": 0}
-		}
+		slots[i] = map[string]any{"width": 1920, "height": 1080}
 	}
 	s.send(map[string]any{"uid": uuid.NewString(), "setSlots": map[string]any{
-		"slots": slots, "audioSlotsCount": 0, "key": 1,
-		"withSelfView": false, "selfViewVisibility": "ALWAYS_HIDE", "gridConfig": map[string]any{},
+		"slots": slots, "audioSlotsCount": 0, "key": s.slotKey.Add(1),
+		"withSelfView": false, "selfViewVisibility": "ON_LOADING_THEN_SHOW", "gridConfig": map[string]any{},
 	}})
 }
 
 func (s *Session) readLoop() {
-	defer s.Close()
 	for {
 		_, data, err := s.ws.ReadMessage()
 		if err != nil {
+			s.closeWith(fmt.Errorf("goloom ws: %w", err))
 			return
 		}
+		s.lastRecv.Store(time.Now().UnixNano())
 		var env map[string]json.RawMessage
 		if json.Unmarshal(data, &env) != nil {
 			continue
 		}
 		if uidRaw, ok := env["uid"]; ok {
-			if _, isAck := env["ack"]; !isAck {
+			if _, isAck := env["ack"]; isAck {
+				var uid string
+				_ = json.Unmarshal(uidRaw, &uid)
+				s.wmu.Lock()
+				if s.leaveAck != nil && uid == s.leaveUID {
+					close(s.leaveAck)
+					s.leaveAck = nil
+				}
+				s.wmu.Unlock()
+			} else {
 				var uid string
 				_ = json.Unmarshal(uidRaw, &uid)
 				s.ack(uid)
@@ -381,6 +524,7 @@ func (s *Session) handleSubscriberOffer(raw json.RawMessage) {
 }
 
 // readTrack разбирает входящие RTP-пакеты чужого видео и собирает из них датаграммы.
+
 func (s *Session) readTrack(tr *webrtc.TrackRemote) {
 	for {
 		pkt, _, err := tr.ReadRTP()
@@ -391,42 +535,49 @@ func (s *Session) readTrack(tr *webrtc.TrackRemote) {
 	}
 }
 
-// onFragment: payload = vp8Keyframe-префикс + [id(2) idx(1) cnt(1) len(2)] + данные.
+// onFragment: payload = vp8Keyframe-префикс + [src(4) dst(4) id(2) idx(1) cnt(1) len(2)] + данные.
 func (s *Session) onFragment(payload []byte) {
-	if len(payload) < len(vp8Keyframe)+6 {
+	if len(payload) < len(vp8Keyframe)+goloomHdrLen {
 		return
 	}
 	h := payload[len(vp8Keyframe):]
-	id := binary.BigEndian.Uint16(h[0:2])
-	idx := h[2]
-	cnt := h[3]
-	dlen := int(binary.BigEndian.Uint16(h[4:6]))
-	body := h[6:]
-	if cnt == 0 || idx >= cnt || dlen > len(body) {
+	src := binary.BigEndian.Uint32(h[0:4])
+	dst := binary.BigEndian.Uint32(h[4:8])
+	id := binary.BigEndian.Uint16(h[8:10])
+	idx := h[10]
+	cnt := h[11]
+	dlen := int(binary.BigEndian.Uint16(h[12:14]))
+	body := h[goloomHdrLen:]
+	if cnt == 0 || idx >= cnt || dlen > len(body) || src == 0 {
+		return
+	}
+	// Сервер слушает клиентов (dst=0), клиент - только адресованное ему.
+	if (s.server && dst != 0) || (!s.server && dst != s.self) {
 		return
 	}
 	frag := make([]byte, dlen)
 	copy(frag, body[:dlen])
 
 	if cnt == 1 {
-		s.deliver(frag)
+		s.deliver(datagram{src, frag})
 		return
 	}
+	key := uint64(src)<<16 | uint64(id)
 	s.rmu.Lock()
-	p := s.reasm[id]
+	p := s.reasm[key]
 	if p == nil {
 		if len(s.reasm) >= goloomReasmLimit {
 			s.evictOldest()
 		}
 		p = &partialDatagram{frags: make(map[uint8][]byte, cnt)}
-		s.reasm[id] = p
+		s.reasm[key] = p
 	}
 	p.count = cnt
 	p.seen = time.Now()
 	p.frags[idx] = frag
 	complete := len(p.frags) == int(cnt)
 	if complete {
-		delete(s.reasm, id)
+		delete(s.reasm, key)
 	}
 	s.rmu.Unlock()
 
@@ -435,12 +586,12 @@ func (s *Session) onFragment(payload []byte) {
 		for i := uint8(0); i < cnt; i++ {
 			out = append(out, p.frags[i]...)
 		}
-		s.deliver(out)
+		s.deliver(datagram{src, out})
 	}
 }
 
 func (s *Session) evictOldest() {
-	var oldID uint16
+	var oldID uint64
 	oldest := time.Now()
 	first := true
 	for id, p := range s.reasm {
@@ -453,7 +604,7 @@ func (s *Session) evictOldest() {
 	}
 }
 
-func (s *Session) deliver(dg []byte) {
+func (s *Session) deliver(dg datagram) {
 	select {
 	case s.in <- dg:
 	case <-s.closed:
@@ -461,8 +612,11 @@ func (s *Session) deliver(dg []byte) {
 	}
 }
 
-// Write шлёт одну датаграмму, при необходимости нарезая на RTP-пакеты.
-func (s *Session) Write(b []byte) (int, error) {
+// Write шлёт одну датаграмму серверу встречи (клиентская сторона).
+func (s *Session) Write(b []byte) (int, error) { return s.writeTo(b, 0) }
+
+// writeTo шлёт одну датаграмму участнику dst, при необходимости нарезая на RTP-пакеты.
+func (s *Session) writeTo(b []byte, dst uint32) (int, error) {
 	select {
 	case <-s.closed:
 		return 0, net.ErrClosed
@@ -471,6 +625,8 @@ func (s *Session) Write(b []byte) (int, error) {
 	if s.video == nil {
 		return 0, errors.New("goloom: publisher not ready")
 	}
+	s.wmuRTP.Lock()
+	defer s.wmuRTP.Unlock()
 	s.wid++
 	id := s.wid
 	cnt := (len(b) + goloomMaxFragData - 1) / goloomMaxFragData
@@ -484,16 +640,20 @@ func (s *Session) Write(b []byte) (int, error) {
 			end = len(b)
 		}
 		frag := b[start:end]
-		pl := make([]byte, 0, len(vp8Keyframe)+6+len(frag))
+		pl := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen+len(frag))
 		pl = append(pl, vp8Keyframe...)
-		var hdr [6]byte
-		binary.BigEndian.PutUint16(hdr[0:2], id)
-		hdr[2] = uint8(i)
-		hdr[3] = uint8(cnt)
-		binary.BigEndian.PutUint16(hdr[4:6], uint16(len(frag)))
+		var hdr [goloomHdrLen]byte
+		binary.BigEndian.PutUint32(hdr[0:4], s.self)
+		binary.BigEndian.PutUint32(hdr[4:8], dst)
+		binary.BigEndian.PutUint16(hdr[8:10], id)
+		hdr[10] = uint8(i)
+		hdr[11] = uint8(cnt)
+		binary.BigEndian.PutUint16(hdr[12:14], uint16(len(frag)))
 		pl = append(pl, hdr[:]...)
 		pl = append(pl, frag...)
 
+		s.txPackets.Add(1)
+		s.txBytes.Add(uint64(len(pl) + 12))
 		s.wseq++
 		s.wts += 3000
 		if err := s.video.WriteRTP(&rtp.Packet{
@@ -519,7 +679,7 @@ func (s *Session) Read(b []byte) (int, error) {
 	}
 	select {
 	case dg := <-s.in:
-		return copy(b, dg), nil
+		return copy(b, dg.b), nil
 	case <-timeout:
 		return 0, goloomTimeout{}
 	case <-s.closed:
@@ -527,8 +687,15 @@ func (s *Session) Read(b []byte) (int, error) {
 	}
 }
 
-func (s *Session) Close() error {
+func (s *Session) Close() error { return s.closeWith(net.ErrClosed) }
+
+func (s *Session) closeWith(cause error) error {
 	s.once.Do(func() {
+		s.cause = cause
+		// leave до закрытия ws и с ожиданием ack: без него SFU держит нас призраком
+		// ~8-9 минут, и слот подписчика может привязаться к призраку - тот, кто
+		// подключится следом, не увидит ничьих данных.
+		s.sendLeave(1500 * time.Millisecond)
 		close(s.closed)
 		if s.sub != nil {
 			_ = s.sub.Close()
@@ -536,9 +703,32 @@ func (s *Session) Close() error {
 		if s.pub != nil {
 			_ = s.pub.Close()
 		}
+		s.wmu.Lock()
+		_ = s.ws.SetWriteDeadline(time.Now().Add(time.Second))
+		_ = s.ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		s.wmu.Unlock()
 		_ = s.ws.Close()
 	})
 	return nil
+}
+
+// sendLeave шлёт leave и ждёт его ack не дольше timeout (ws уже мёртв - не ждём).
+func (s *Session) sendLeave(timeout time.Duration) {
+	ack := make(chan struct{})
+	uid := uuid.NewString()
+	s.wmu.Lock()
+	s.leaveUID, s.leaveAck = uid, ack
+	_ = s.ws.SetWriteDeadline(time.Now().Add(time.Second))
+	err := s.ws.WriteJSON(map[string]any{"uid": uid, "leave": map[string]any{}})
+	s.wmu.Unlock()
+	if err != nil {
+		return
+	}
+	select {
+	case <-ack:
+	case <-time.After(timeout):
+	}
 }
 
 func (s *Session) LocalAddr() net.Addr  { return goloomAddr{s.room} }

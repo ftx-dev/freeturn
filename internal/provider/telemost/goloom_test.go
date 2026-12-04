@@ -3,7 +3,7 @@ package telemost
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -18,60 +18,125 @@ func telemostLinkEnv(t *testing.T) string {
 	return link
 }
 
-// TestGoloomDataRelayLive: два участника в одной встрече обмениваются датаграммами через
+// TestGoloomFrameAddressing: клиент берёт только адресованное ему, сервер - только dst=0;
+// фрагменты разных отправителей с одинаковым id не смешиваются.
+func TestGoloomFrameAddressing(t *testing.T) {
+	frame := func(src, dst uint32, id uint16, idx, cnt uint8, data []byte) []byte {
+		h := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen+len(data))
+		h = append(h, vp8Keyframe...)
+		h = append(h, byte(src>>24), byte(src>>16), byte(src>>8), byte(src),
+			byte(dst>>24), byte(dst>>16), byte(dst>>8), byte(dst),
+			byte(id>>8), byte(id), idx, cnt, byte(len(data)>>8), byte(len(data)))
+		return append(h, data...)
+	}
+	newS := func(self uint32, server bool) *Session {
+		return &Session{self: self, server: server, in: make(chan datagram, 8),
+			closed: make(chan struct{}), reasm: make(map[uint64]*partialDatagram)}
+	}
+
+	cli := newS(7, false)
+	cli.onFragment(frame(1, 9, 1, 0, 1, []byte("not mine")))
+	cli.onFragment(frame(1, 0, 2, 0, 1, []byte("to server")))
+	cli.onFragment(frame(1, 7, 3, 0, 1, []byte("mine")))
+	if len(cli.in) != 1 || string((<-cli.in).b) != "mine" {
+		t.Fatal("client must accept only frames addressed to itself")
+	}
+
+	srv := newS(1, true)
+	srv.onFragment(frame(5, 7, 1, 0, 1, []byte("client-to-client")))
+	// Два клиента шлют двухфрагментные датаграммы с одним id - сборка по (src,id).
+	srv.onFragment(frame(5, 0, 1, 0, 2, []byte("aa")))
+	srv.onFragment(frame(6, 0, 1, 0, 2, []byte("bb")))
+	srv.onFragment(frame(5, 0, 1, 1, 2, []byte("AA")))
+	srv.onFragment(frame(6, 0, 1, 1, 2, []byte("BB")))
+	got := map[uint32]string{}
+	for len(srv.in) > 0 {
+		d := <-srv.in
+		got[d.src] = string(d.b)
+	}
+	if len(got) != 2 || got[5] != "aaAA" || got[6] != "bbBB" {
+		t.Fatalf("server reassembly by sender: %v", got)
+	}
+}
+
+// TestGoloomDataRelayLive: клиент и сервер во встрече обмениваются датаграммами через
 // SFU Телемоста - маленькой и большой (нарезка на фрагменты), в обе стороны.
-// TELEMOST_LINK=https://telemost.yandex.ru/j/<code> go test -run GoloomDataRelayLive -v ./internal/provider/telemost/
+// TELEMOST_LINK=... go test -run GoloomDataRelayLive -v ./internal/provider/telemost/
 func TestGoloomDataRelayLive(t *testing.T) {
 	link := telemostLinkEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	a, err := JoinGoloom(ctx, nil, link, "A")
+	srv, err := ListenGoloom(ctx, nil, link, "Main")
 	if err != nil {
-		t.Fatalf("join A: %v", err)
+		t.Fatalf("server join: %v", err)
 	}
-	defer a.Close()
-	b, err := JoinGoloom(ctx, nil, link, "B")
+	defer srv.Close()
+	cli, err := JoinGoloom(ctx, nil, link, "relay-test")
 	if err != nil {
-		t.Fatalf("join B: %v", err)
+		t.Fatalf("client join: %v", err)
 	}
-	defer b.Close()
+	defer cli.Close()
 
-	small := []byte("freeturn-over-telemost")
-	large := make([]byte, 7000) // > goloomMaxFragData: проверяем сборку из фрагментов
-	_, _ = rand.Read(large)
+	// WG-пакет (MTU 1280 + DTLS) - один RTP-пакет. Многофрагментные датаграммы канал
+	// теряет пачками (нужен пейсинг), поэтому живой тест - на реальном размере.
+	big := bytes.Repeat([]byte("0123456789abcdef"), 84)[:1340]
+	msgs := [][]byte{[]byte("hello-goloom"), big}
 
-	// A шлёт оба сообщения повторно (RTP теряет пакеты - шлём, пока B не получит).
+	// Канал best-effort: шлём повторно, пока сервер не увидит клиента.
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
-		tk := time.NewTicker(60 * time.Millisecond)
-		defer tk.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+				_, _ = cli.Write(msgs[i%2])
+			}
+		}
+	}()
+	pc, err := srv.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]bool{}
+	buf := make([]byte, 16384)
+	_ = pc.SetReadDeadline(time.Now().Add(40 * time.Second))
+	for len(seen) < 2 {
+		n, _, rerr := pc.ReadFrom(buf)
+		if rerr != nil {
+			t.Fatalf("server read: %v", rerr)
+		}
+		for i, m := range msgs {
+			if bytes.Equal(buf[:n], m) {
+				seen[i] = true
+			}
+		}
+	}
+	t.Log("клиент→сервер: маленькая и WG-размерная датаграммы дошли")
+
+	go func() {
 		for {
 			select {
 			case <-stop:
 				return
-			case <-tk.C:
-				_, _ = a.Write(small)
-				_, _ = a.Write(large)
+			case <-time.After(100 * time.Millisecond):
+				_, _ = pc.WriteTo(big, nil)
 			}
 		}
 	}()
-
-	gotSmall, gotLarge := false, false
-	b.SetReadDeadline(time.Now().Add(50 * time.Second))
-	buf := make([]byte, 65536)
-	for !(gotSmall && gotLarge) {
-		n, rerr := b.Read(buf)
+	_ = cli.SetReadDeadline(time.Now().Add(40 * time.Second))
+	for {
+		n, rerr := cli.Read(buf)
 		if rerr != nil {
-			t.Fatalf("B read (small=%v large=%v): %v", gotSmall, gotLarge, rerr)
+			t.Fatalf("client read: %v", rerr)
 		}
-		switch {
-		case n == len(small) && bytes.Equal(buf[:n], small):
-			gotSmall = true
-		case n == len(large) && bytes.Equal(buf[:n], large):
-			gotLarge = true
+		if bytes.Equal(buf[:n], big) {
+			t.Log("сервер→клиент: WG-размерная датаграмма дошла")
+			return
 		}
 	}
-	t.Log("DATA RELAY OK — малая и большая датаграммы дошли через SFU")
 }
+
+var _ net.PacketConn = (*Session)(nil)

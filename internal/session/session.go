@@ -148,7 +148,11 @@ func New(cfg *config.Client, deps Deps) (*Session, error) {
 	deps.Logger = logx.WithPrefix(deps.Logger, "[session="+id.String()+"] ")
 
 	total := cfg.TURN.N
-	if cfg.Provider.Name != config.ProviderDirect {
+	switch cfg.Provider.Name {
+	case config.ProviderDirect:
+	case config.ProviderTelemost:
+		total = 1 // один канал на клиента через встречу, -n не применяется
+	default:
 		total *= max(len(cfg.VK.Links), 1)
 	}
 

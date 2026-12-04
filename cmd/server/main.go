@@ -15,6 +15,7 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/clientsdb"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
+	"github.com/samosvalishe/free-turn-proxy/internal/namegen"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/telemost"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/bond"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/tcpserver"
@@ -289,7 +290,7 @@ func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cf
 	logger.Infof("Telemost mode: join meeting, tunnel to %s", cfg.Proxy.Connect)
 	var backoff time.Duration
 	for ctx.Err() == nil {
-		sess, jerr := telemost.JoinGoloom(ctx, nil, cfg.TelemostLink, "freeturn")
+		sess, jerr := telemost.ListenGoloom(ctx, nil, cfg.TelemostLink, namegen.Generate())
 		if jerr != nil {
 			backoff = nextAcceptBackoff(backoff)
 			logger.Warnf("telemost join: %v, retry in %s", jerr, backoff)
@@ -301,22 +302,35 @@ func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cf
 			continue
 		}
 		backoff = 0
-		serveTelemostClient(ctx, logger, db, sess, cfg, bonds, opts)
+		logger.Infof("Telemost: во встрече, ждём клиентов")
+		stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+		for {
+			pc, aerr := sess.Accept()
+			if aerr != nil {
+				break
+			}
+			go serveTelemostClient(ctx, logger, db, pc, cfg, bonds, opts)
+		}
+		stop()
 		_ = sess.Close()
+		logger.Warnf("telemost: сессия встречи закрыта, перевход")
 	}
 }
 
-func serveTelemostClient(ctx context.Context, logger logx.Logger, db *clientsdb.DB, sess *telemost.Session, cfg *config.Server, bonds *bond.Server, opts []dtls.ServerOption) {
-	dtlsConn, err := dtls.ServerWithOptions(sess, sess.RemoteAddr(), opts...)
+// serveTelemostClient обслуживает одного клиента встречи: DTLS поверх его канала, затем
+// обычный путь (Client ID, прокси). Канал закрывается по выходу - клиент придёт заново.
+func serveTelemostClient(ctx context.Context, logger logx.Logger, db *clientsdb.DB, pc net.PacketConn, cfg *config.Server, bonds *bond.Server, opts []dtls.ServerOption) {
+	defer func() { _ = pc.Close() }()
+	dtlsConn, err := dtls.ServerWithOptions(pc, pc.LocalAddr(), opts...)
 	if err != nil {
 		logger.Warnf("telemost: dtls server: %v", err)
 		return
 	}
 	defer func() { _ = dtlsConn.Close() }()
-	hsCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	hsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := dtlsConn.HandshakeContext(hsCtx); err != nil {
-		logger.Warnf("telemost: handshake: %v", err)
+		logger.Debugf("telemost: handshake: %v", err)
 		return
 	}
 	logger.Infof("Telemost client connected")

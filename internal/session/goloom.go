@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/dtls/v3"
+	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/clientsdb"
+	"github.com/samosvalishe/free-turn-proxy/internal/namegen"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/telemost"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/dtlsdial"
 )
@@ -90,7 +94,12 @@ func (s *Session) runGoloom(ctx context.Context) error {
 
 func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certificate, local net.PacketConn, appAddr *atomic.Pointer[net.Addr], curConn *atomic.Pointer[dtls.Conn]) error {
 	log := s.deps.Logger
-	sess, err := telemost.JoinGoloom(ctx, nil, link, "freeturn")
+	// HTTP/ws встречи - через защищённый dialer приложения, иначе на Android они уходят в
+	// сам VPN-туннель и висят до таймаута.
+	jar, _ := cookiejar.New(nil)
+	dialer := dnsdial.AppDialer(s.cfg.DNS.Mode)
+	hc := &http.Client{Jar: jar, Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: dialer.DialContext}}
+	sess, err := telemost.JoinGoloom(ctx, hc, link, namegen.Generate())
 	if err != nil {
 		return fmt.Errorf("join: %w", err)
 	}

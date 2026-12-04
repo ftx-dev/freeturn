@@ -137,8 +137,8 @@ func ParseServer(args []string, errOut io.Writer) (*Server, error) {
 			Listen:  *listen,
 			Connect: *connect,
 		},
-		Log:         LogOpts{Debug: *debug},
-		KCP:         KCPOpts{Profile: kcpProfile},
+		Log:          LogOpts{Debug: *debug},
+		KCP:          KCPOpts{Profile: kcpProfile},
 		ClientsFile:  *clientsFile,
 		TelemostLink: *telemostLink,
 	}
