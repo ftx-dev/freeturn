@@ -78,6 +78,7 @@ WG_NET="10.13.13.0/24"
 OBF_PROFILE="rtpopus3"         # rtpopus3 | rtpopus2 | rtpopus | none
 OBF_KEY=""
 KCP_ARGS=""                    # argv-токены -kcp-* сервера, только tcp
+TELEMOST_LINK=""               # ссылка Яндекс Телемоста; приложение берёт её с сервера
 FT_WEB_PORT="${FT_WEB_PORT:-8080}"
 FT_WEB_TTL="${FT_WEB_TTL:-900}"
 
@@ -111,6 +112,8 @@ valid_hostport() {
     [[ "$1" =~ ^(\[[0-9a-fA-F:]{2,39}\]|[a-zA-Z0-9.-]{1,253}):([0-9]{1,5})$ ]] && valid_port "${BASH_REMATCH[2]}"
 }
 valid_kcp()    { [[ "$1" =~ ^((-kcp-(nodelay|interval|resend|nc|sndwnd|rcvwnd|mtu)\ [0-9]{1,6}|-kcp-acknodelay=(true|false))( |$))*$ ]]; }
+# install.conf сорсится шеллом: в ссылку пускаем только этот формат.
+valid_telemost_link() { [ -z "$1" ] || [[ "$1" =~ ^https://telemost\.yandex\.(ru|com)/j/[0-9]+$ ]]; }
 valid_version() { [[ "$1" =~ ^(latest|local|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; }
 
 # Подсеть WG: сетевой адрес, префикс /16../29 (сервер .1, клиенты с .2).
@@ -570,6 +573,7 @@ WG_NET="$WG_NET"
 OBF_PROFILE="$OBF_PROFILE"
 OBF_KEY="$OBF_KEY"
 KCP_ARGS="$KCP_ARGS"
+TELEMOST_LINK="$TELEMOST_LINK"
 FT_WEB_PORT="$FT_WEB_PORT"
 FT_WEB_TTL="$FT_WEB_TTL"
 EOF
@@ -1169,7 +1173,7 @@ do_uninstall() {
 # ─────────────────────────────────────────────────────────────────────────────
 # RPC-команды
 
-RPC_COMMANDS="probe apply stop restart logs client-list client-add client-conf client-remove uninstall"
+RPC_COMMANDS="probe apply telemost-link stop restart logs client-list client-add client-conf client-remove uninstall"
 
 is_rpc_command() {
     local c
@@ -1187,9 +1191,9 @@ require_name() {
 conf_b64() { [ -f "$1" ] && base64 < "$1" | tr -d '\n'; }
 
 config_json() {
-    printf '{"method":"%s","backend":"%s","connect":"%s","host":"%s","listen_port":%s,"wg_port":%s,"wg_net":"%s","mode":"%s","obf_profile":"%s","obf_key":"%s","version":"%s"}' \
+    printf '{"method":"%s","backend":"%s","connect":"%s","host":"%s","listen_port":%s,"wg_port":%s,"wg_net":"%s","mode":"%s","obf_profile":"%s","obf_key":"%s","version":"%s","telemost_link":"%s"}' \
         "$INSTALL_METHOD" "$BACKEND" "$CONNECT" "$PUBLIC_HOST" "$LISTEN_PORT" "$WG_PORT" "$WG_NET" \
-        "$PROXY_MODE" "$OBF_PROFILE" "$OBF_KEY" "$VERSION"
+        "$PROXY_MODE" "$OBF_PROFILE" "$OBF_KEY" "$VERSION" "$TELEMOST_LINK"
 }
 
 client_json() { # meta-строка, вывод wg show latest-handshakes
@@ -1231,6 +1235,17 @@ cmd_apply() {
     d_raw owner "{\"client_id\":\"$cid\",\"pub\":\"$pub\",\"conf_b64\":\"$(conf_b64 "$conf" || true)\",\"link\":\"$(client_link "$OWNER" "$cid")\"}"
     d_str obf_key "$OBF_KEY"
     d_bool needs_restart "$([ -n "$PREV_SHARE" ] && [ "$PREV_SHARE" != "$(share_fingerprint)" ] && echo true || echo false)"
+    ok
+}
+
+# Только ссылка: install.conf без ft_apply - сервер не перезапускается, сессии живут.
+cmd_telemost_link() {
+    stage telemost_link
+    require_root
+    require_conf
+    with_lock
+    save_config
+    d_str telemost_link "$TELEMOST_LINK"
     ok
 }
 
@@ -1354,6 +1369,8 @@ parse_opts() {
             --mode=*)        PROXY_MODE=$v ;;
             --obf-profile=*) OBF_PROFILE=$v ;;
             --obf-key=*)     OBF_KEY=$v; valid_hex64 "$v" || fail bad_arg "obf-key: 64 hex-символа" ;;
+            --telemost-link=*) TELEMOST_LINK=$v
+                             valid_telemost_link "$v" || fail bad_arg "telemost-link: https://telemost.yandex.ru/j/<код>" ;;
             --version=*)     VERSION=$v ;;
             --bin=*)         LOCAL_BIN=$v; VERSION=local ;;
             --web-port=*)    FT_WEB_PORT=$v ;;
@@ -1746,6 +1763,7 @@ Free Turn Proxy - установщик и контроллер сервера.
   --listen-port=N          внешний UDP-порт FreeTurn (default $LISTEN_PORT)
   --obf-profile=P          rtpopus3 | rtpopus2 | rtpopus | none (default rtpopus3)
   --obf-key=HEX64          ключ обфускации (нет - сгенерируется)
+  --telemost-link=URL      ссылка Яндекс Телемоста (пусто - убрать)
   --host=HOST              адрес сервера в ссылках (нет - внешний IP)
   --version=TAG            версия FreeTurn (default latest)
   --bin=PATH               свой бинарь сервера вместо релиза (version=local)
