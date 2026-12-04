@@ -13,10 +13,10 @@ import (
 
 func TestJoinCode(t *testing.T) {
 	cases := map[string]string{
-		"https://telemost.yandex.ru/j/52184290385408":      "52184290385408",
-		"https://telemost.yandex.com/j/52184290385408?x=1": "52184290385408",
-		"telemost.yandex.ru/j/52184290385408/":             "52184290385408",
-		"52184290385408":                                   "52184290385408",
+		"https://telemost.yandex.ru/j/11122233344455":      "11122233344455",
+		"https://telemost.yandex.com/j/11122233344455?x=1": "11122233344455",
+		"telemost.yandex.ru/j/11122233344455/":             "11122233344455",
+		"11122233344455":                                   "11122233344455",
 		"":                                                 "",
 	}
 	for in, want := range cases {

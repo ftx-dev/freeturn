@@ -140,8 +140,9 @@ type Session struct {
 	vmid  string
 	room  string
 
-	self   uint32 // наш адрес во встрече (случайный, ненулевой)
-	server bool   // принимает dst=0 от клиентов вместо адресованного себе
+	self   uint32        // наш адрес во встрече (случайный, ненулевой)
+	server bool          // принимает dst=0 от клиентов вместо адресованного себе
+	peer   atomic.Uint32 // клиент: сервер, ответивший первым; остальные серверы встречи - мимо
 
 	in     chan datagram
 	closed chan struct{}
@@ -551,9 +552,19 @@ func (s *Session) onFragment(payload []byte) {
 	if cnt == 0 || idx >= cnt || dlen > len(body) || src == 0 {
 		return
 	}
-	// Сервер слушает клиентов (dst=0), клиент - только адресованное ему.
-	if (s.server && dst != 0) || (!s.server && dst != s.self) {
-		return
+	// Сервер слушает клиентов (dst=0), клиент - только адресованное ему и только от
+	// одного сервера: второй сервер в той же встрече иначе смешал бы рукопожатия.
+	if s.server {
+		if dst != 0 {
+			return
+		}
+	} else {
+		if dst != s.self {
+			return
+		}
+		if !s.peer.CompareAndSwap(0, src) && s.peer.Load() != src {
+			return
+		}
 	}
 	frag := make([]byte, dlen)
 	copy(frag, body[:dlen])

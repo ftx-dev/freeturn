@@ -15,6 +15,7 @@ import (
 	"github.com/pion/dtls/v3"
 	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/clientsdb"
+	"github.com/samosvalishe/free-turn-proxy/internal/logx"
 	"github.com/samosvalishe/free-turn-proxy/internal/namegen"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/telemost"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/dtlsdial"
@@ -50,6 +51,8 @@ func (s *Session) runGoloom(ctx context.Context) error {
 
 	var appAddr atomic.Pointer[net.Addr]
 	var curConn atomic.Pointer[dtls.Conn]
+	var c goloomCounters
+	go c.report(ctx, log)
 
 	// Единственный читатель локального сокета (приложение/WireGuard): шлёт датаграммы в
 	// текущее соединение. Живёт всё время сессии, переживает переподключения.
@@ -62,8 +65,14 @@ func (s *Session) runGoloom(ctx context.Context) error {
 			}
 			a := addr
 			appAddr.Store(&a)
-			if c := curConn.Load(); c != nil {
-				_, _ = c.Write(buf[:n])
+			c.fromApp.Add(1)
+			if dc := curConn.Load(); dc != nil {
+				if _, werr := dc.Write(buf[:n]); werr == nil {
+					c.toSrv.Add(1)
+					if st := s.trafficStats(); st != nil {
+						st.AddTx(n)
+					}
+				}
 			}
 		}
 	}()
@@ -75,7 +84,7 @@ func (s *Session) runGoloom(ctx context.Context) error {
 
 	log.Infof("telemost: транспорт поверх goloom, встреча %s", link)
 	for ctx.Err() == nil {
-		attemptErr := s.goloomAttempt(ctx, link, cert, local, &appAddr, &curConn)
+		attemptErr := s.goloomAttempt(ctx, link, cert, local, &appAddr, &curConn, &c)
 		s.connected.Store(0)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -92,7 +101,7 @@ func (s *Session) runGoloom(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certificate, local net.PacketConn, appAddr *atomic.Pointer[net.Addr], curConn *atomic.Pointer[dtls.Conn]) error {
+func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certificate, local net.PacketConn, appAddr *atomic.Pointer[net.Addr], curConn *atomic.Pointer[dtls.Conn], c *goloomCounters) error {
 	log := s.deps.Logger
 	// HTTP/ws встречи - через защищённый dialer приложения, иначе на Android они уходят в
 	// сам VPN-туннель и висят до таймаута.
@@ -137,10 +146,39 @@ func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certi
 	for {
 		n, rerr := conn.Read(buf)
 		if rerr != nil {
-			return rerr
+			return fmt.Errorf("read: %w", rerr)
+		}
+		c.fromSrv.Add(1)
+		if st := s.trafficStats(); st != nil {
+			st.AddRx(n)
 		}
 		if a := appAddr.Load(); a != nil {
-			_, _ = local.WriteTo(buf[:n], *a)
+			if _, werr := local.WriteTo(buf[:n], *a); werr == nil {
+				c.toApp.Add(1)
+			}
+		}
+	}
+}
+
+// goloomCounters - датаграммы на каждом участке моста: по ним видно, где теряется трафик.
+type goloomCounters struct {
+	fromApp, toSrv, fromSrv, toApp atomic.Uint64
+}
+
+func (c *goloomCounters) report(ctx context.Context, log logx.Logger) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	var last [4]uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			cur := [4]uint64{c.fromApp.Load(), c.toSrv.Load(), c.fromSrv.Load(), c.toApp.Load()}
+			if cur != last {
+				log.Infof("telemost: из туннеля %d -> на сервер %d; с сервера %d -> в туннель %d", cur[0], cur[1], cur[2], cur[3])
+				last = cur
+			}
 		}
 	}
 }

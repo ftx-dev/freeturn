@@ -41,6 +41,12 @@ func TestGoloomFrameAddressing(t *testing.T) {
 	if len(cli.in) != 1 || string((<-cli.in).b) != "mine" {
 		t.Fatal("client must accept only frames addressed to itself")
 	}
+	// Второй сервер в той же встрече: клиент уже привязан к первому (src=1).
+	cli.onFragment(frame(2, 7, 4, 0, 1, []byte("other server")))
+	cli.onFragment(frame(1, 7, 5, 0, 1, []byte("same server")))
+	if len(cli.in) != 1 || string((<-cli.in).b) != "same server" {
+		t.Fatal("client must stay locked to the first server")
+	}
 
 	srv := newS(1, true)
 	srv.onFragment(frame(5, 7, 1, 0, 1, []byte("client-to-client")))

@@ -3,6 +3,7 @@ package telemost
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,7 +64,12 @@ type peerConn struct {
 
 	dmu      sync.Mutex
 	readDead time.Time
+
+	rx, tx atomic.Uint64
 }
+
+// Counts - датаграммы от клиента и к нему (для логов сервера).
+func (p *peerConn) Counts() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
 
 func (p *peerConn) shut() { p.once.Do(func() { close(p.closed) }) }
 
@@ -90,6 +96,7 @@ func (p *peerConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	}
 	select {
 	case d := <-p.in:
+		p.rx.Add(1)
 		return copy(b, d), p.LocalAddr(), nil
 	case <-timeout:
 		return 0, p.LocalAddr(), goloomTimeout{}
@@ -104,7 +111,11 @@ func (p *peerConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	return p.s.writeTo(b, p.id)
+	n, err := p.s.writeTo(b, p.id)
+	if err == nil {
+		p.tx.Add(1)
+	}
+	return n, err
 }
 
 func (p *peerConn) LocalAddr() net.Addr { return goloomAddr{p.s.room} }

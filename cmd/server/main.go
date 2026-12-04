@@ -334,6 +334,27 @@ func serveTelemostClient(ctx context.Context, logger logx.Logger, db *clientsdb.
 		return
 	}
 	logger.Infof("Telemost client connected")
+	if c, ok := pc.(interface{ Counts() (uint64, uint64) }); ok {
+		done := make(chan struct{})
+		defer close(done)
+		report := func(what string) {
+			rx, tx := c.Counts()
+			logger.Infof("Telemost client %s: от клиента %d, клиенту %d датаграмм", what, rx, tx)
+		}
+		defer report("отключился")
+		go func() {
+			t := time.NewTicker(30 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-t.C:
+					report("активен")
+				}
+			}
+		}()
+	}
 	handleDTLSConn(ctx, logger, db, dtlsConn, cfg, bonds)
 }
 
