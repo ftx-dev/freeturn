@@ -89,9 +89,9 @@ jobs:
   goreleaser:
     name: GoReleaser
     runs-on: ubuntu-latest
-    needs: [build-ios, build-android]
-    # iOS необязателен: без macOS-раннера релиз выходит без Mobile.xcframework.zip.
-    if: ${{ !cancelled() && needs.build-android.result == 'success' }}
+    # iOS не собирается на форке (нет macOS-раннера) и не блокирует релиз:
+    # goreleaser ждёт только AAR. Релиз выходит без Mobile.xcframework.zip.
+    needs: [build-android]
     steps:
       - uses: actions/checkout@v6.0.2
         with:
@@ -117,12 +117,6 @@ jobs:
         uses: anchore/sbom-action/download-syft@v0.24.0
 
       - uses: actions/download-artifact@v7.0.0
-        if: ${{ needs.build-ios.result == 'success' }}
-        with:
-          name: ios-xcframework-zip
-          path: mobile-dist/
-
-      - uses: actions/download-artifact@v7.0.0
         with:
           name: android-aar
           path: mobile-dist/
@@ -136,7 +130,7 @@ jobs:
           args: release --clean --skip=docker
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WITH_IOS: ${{ needs.build-ios.result == 'success' }}
+          WITH_IOS: "false"
 
   notify-telegram:
     name: Telegram announce
