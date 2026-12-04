@@ -13,7 +13,7 @@
 Источник TURN-реле выбирается флагом `-provider`:
 
 - `vk` (по умолчанию) - VK Calls, по ссылке `https://vk.ru/call/join/...` и веб-сессии учётной записи VK.
-- `ok` - OK Calls, по ссылке `https://ok.ru/joincall/...`; гостевой вход, учётная запись и куки не нужны.
+- `ok` - OK Calls, по ссылке `https://ok.ru/joincall/...` и веб-сессии учётной записи OK.
 - `direct` - без реле, напрямую на сервер VPS.
 
 Подробнее - [docs/providers.md](./docs/providers.md).

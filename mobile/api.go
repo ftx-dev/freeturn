@@ -14,6 +14,7 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/client"
 	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/ok"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk"
 	"github.com/samosvalishe/free-turn-proxy/internal/safego"
 	"github.com/samosvalishe/free-turn-proxy/internal/session"
@@ -170,6 +171,31 @@ func ClearVKSession() error {
 		return acc.ClearSession()
 	}
 	return vk.ClearSession(vk.DefaultSessionPaths())
+}
+
+// SetOKSession сохраняет куки и User-Agent учётной записи OK: без входа в аккаунт
+// OK не пускает в звонок. Сессия берётся при следующем подключении.
+func SetOKSession(cookies, userAgent string) error {
+	s, err := ok.ParseSession(cookies)
+	if err != nil {
+		return err
+	}
+	if ua := strings.TrimSpace(userAgent); ua != "" && !strings.ContainsAny(ua, "\r\n") {
+		s.UserAgent = ua
+	}
+	if !ok.SaveSession(ok.DefaultSessionPaths(), s) {
+		return errors.New("OK session: failed to save to state dir")
+	}
+	return nil
+}
+
+// ClearOKSession удаляет сохранённую сессию OK.
+func ClearOKSession() error { return ok.ClearSession(ok.DefaultSessionPaths()) }
+
+// HasOKSession сообщает, сохранена ли сессия OK.
+func HasOKSession() bool {
+	_, found := ok.LoadSession(ok.DefaultSessionPaths())
+	return found
 }
 
 // HasVKSession сообщает, доступна ли сохранённая сессия VK.

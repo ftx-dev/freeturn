@@ -1,6 +1,7 @@
 package ok
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -69,6 +70,9 @@ func TestFetchGuestTurnCredentials(t *testing.T) {
 		switch req.Method {
 		case http.MethodGet:
 			sawGet = true
+			if !strings.Contains(req.Header.Get("Cookie"), "AUTHCODE=abc") {
+				t.Fatalf("session cookie not sent: %q", req.Header.Get("Cookie"))
+			}
 			if !strings.HasSuffix(req.URL.Path, "/joincall/CODE") {
 				t.Fatalf("GET path = %q", req.URL.Path)
 			}
@@ -90,7 +94,7 @@ func TestFetchGuestTurnCredentials(t *testing.T) {
 		}
 	})}
 
-	creds, err := FetchGuestTurnCredentials(t.Context(), client, "https://ok.ru/joincall/CODE")
+	creds, err := FetchTurnCredentials(t.Context(), client, "https://ok.ru/joincall/CODE", Session{Cookies: "AUTHCODE=abc; JSESSIONID=s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +115,34 @@ func TestParseConversationSignalingEndpoint(t *testing.T) {
 	}
 	if creds.SignalingEndpoint != "wss://videowebrtc.okcdn.ru/ws2?token=T&userId=1" {
 		t.Fatalf("endpoint = %q", creds.SignalingEndpoint)
+	}
+}
+
+func TestFetchTurnCredentialsLoginWall(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// OK отправляет невошедшего пользователя на главную: /dk?st.cmd=anonymMain&st.redirect=...
+		landed, _ := http.NewRequest(http.MethodGet, "https://ok.ru/dk?st.cmd=anonymMain&st.redirect=%2Fjoincall%2FCODE", nil)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("<html>login</html>")), Header: http.Header{}, Request: landed}, nil
+	})}
+	_, err := FetchTurnCredentials(t.Context(), client, "CODE", Session{Cookies: "a=b"})
+	if !errors.Is(err, ErrSessionRequired) {
+		t.Fatalf("err = %v, want ErrSessionRequired", err)
+	}
+}
+
+func TestFetchTurnCredentialsFromCallPage(t *testing.T) {
+	posted := false
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost {
+			posted = true
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sampleConversation)), Header: http.Header{}}, nil
+	})}
+	creds, err := FetchTurnCredentials(t.Context(), client, "CODE", Session{Cookies: "a=b"})
+	if err != nil || creds.Password != "secretpass" {
+		t.Fatalf("creds=%+v err=%v", creds, err)
+	}
+	if posted {
+		t.Fatal("call page already had conversation data, POST is not needed")
 	}
 }

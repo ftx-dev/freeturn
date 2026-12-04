@@ -113,11 +113,16 @@ func buildProvider(
 		if len(cfg.VK.Links) == 0 {
 			return nil, nil, fmt.Errorf("ok: no links configured")
 		}
-		// Гостевой вход OK без аккаунта: нужен лишь HTTP-клиент с клиентским dialer.
+		// OK пускает в звонок только с веб-сессией учётной записи.
+		sess, err := ok.ResolveSession()
+		if err != nil {
+			return nil, nil, err
+		}
 		client := &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext}}
 		newOK := func(link string) (provider.Provider, error) {
 			return ok.New(ok.Config{
 				Link:            link,
+				Session:         sess,
 				StreamsPerCache: cfg.VK.StreamsPerCred,
 				Client:          client,
 				Log:             logger,

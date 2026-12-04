@@ -23,6 +23,7 @@ const (
 // Config настраивает OK-провайдер гостевых TURN-реквизитов.
 type Config struct {
 	Link            string
+	Session         Session
 	StreamsPerCache int
 	Client          *http.Client
 	Log             logx.Logger
@@ -30,9 +31,10 @@ type Config struct {
 
 // Provider реализует provider.Provider поверх гостевой медиасессии OK Calls.
 type Provider struct {
-	link   string
-	client *http.Client
-	log    logx.Logger
+	link    string
+	session Session
+	client  *http.Client
+	log     logx.Logger
 
 	mu              sync.Mutex
 	caches          map[int]*cache
@@ -63,6 +65,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 	return &Provider{
 		link:            cfg.Link,
+		session:         cfg.Session,
 		client:          cfg.Client,
 		log:             log,
 		caches:          make(map[int]*cache),
@@ -101,9 +104,9 @@ func (p *Provider) GetCredentials(ctx context.Context, streamID int) (provider.C
 		return provider.Credentials{User: creds.Username, Pass: creds.Password, ServerAddrs: orderAddrs(creds.ServerAddrs, streamID)}, nil
 	}
 
-	creds, err := FetchGuestTurnCredentials(ctx, p.client, p.link)
+	creds, err := FetchTurnCredentials(ctx, p.client, p.link, p.session)
 	if err != nil {
-		if errors.Is(err, ErrInvalidJoinLink) {
+		if errors.Is(err, ErrInvalidJoinLink) || errors.Is(err, ErrSessionRequired) {
 			return provider.Credentials{}, errors.Join(provider.ErrFatalNoStreams, err)
 		}
 		return provider.Credentials{}, err
