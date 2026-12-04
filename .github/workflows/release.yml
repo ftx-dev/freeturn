@@ -131,7 +131,9 @@ jobs:
         with:
           distribution: goreleaser
           version: ${{ env.GORELEASER_VERSION }}
-          args: release --clean
+          # Форк не публикует docker-образ в GHCR (токен CI без package:write);
+          # релиз и его артефакты (AAR, бинарники, install.sh) выходят независимо.
+          args: release --clean --skip=docker
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WITH_IOS: ${{ needs.build-ios.result == 'success' }}
