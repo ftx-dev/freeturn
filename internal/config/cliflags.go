@@ -112,6 +112,7 @@ func ParseServer(args []string, errOut io.Writer) (*Server, error) {
 	obfTiming := fs.Duration("obf-timing", 0, "межпакетная задержка для RTP-мимикрии (напр. 10ms); 0=выкл")
 	debug := fs.Bool("debug", false, "подробные debug-логи")
 	clientsFile := fs.String("clients-file", "", "путь к файлу clients.json для авторизации по Client ID")
+	telemostLink := fs.String("telemost-link", "", "ссылка на встречу Яндекс Телемоста: сервер входит участником и туннелирует поверх неё (вместо UDP)")
 	kcpProfile := def.KCP.Profile
 	registerKCPFlags(fs, &kcpProfile)
 
@@ -138,7 +139,8 @@ func ParseServer(args []string, errOut io.Writer) (*Server, error) {
 		},
 		Log:         LogOpts{Debug: *debug},
 		KCP:         KCPOpts{Profile: kcpProfile},
-		ClientsFile: *clientsFile,
+		ClientsFile:  *clientsFile,
+		TelemostLink: *telemostLink,
 	}
 
 	if s.Obf.GenKey {

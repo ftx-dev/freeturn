@@ -15,6 +15,7 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/clientsdb"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/telemost"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/bond"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/tcpserver"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/udpserver"
@@ -61,6 +62,22 @@ func main() {
 
 	ctx, stop := shutdown.Watch(context.Background(), logger)
 	defer stop()
+
+	if cfg.TelemostLink != "" {
+		var db *clientsdb.DB
+		if cfg.ClientsFile != "" {
+			d, derr := clientsdb.New(cfg.ClientsFile)
+			if derr != nil {
+				logger.Errorf("Failed to open clients-file: %v", derr)
+				os.Exit(1)
+			}
+			d.StartHotReload(ctx, 10*time.Second)
+			db = d
+			logger.Infof("Client ID authorization enabled via %s", cfg.ClientsFile)
+		}
+		serveTelemost(ctx, logger, db, cfg)
+		return
+	}
 
 	addr, err := net.ResolveUDPAddr("udp", cfg.Proxy.Listen)
 	if err != nil {
@@ -226,18 +243,23 @@ func handleAccepted(ctx context.Context, logger logx.Logger, db *clientsdb.DB, c
 		return
 	}
 	logger.Debugf("Handshake done")
+	handleDTLSConn(ctx, logger, db, dtlsConn, cfg, bonds)
+}
 
+// handleDTLSConn: общий путь после DTLS-рукопожатия - приём Client ID и проксирование.
+// Используется и обычным UDP-приёмом, и режимом Телемоста.
+func handleDTLSConn(ctx context.Context, logger logx.Logger, db *clientsdb.DB, dtlsConn *dtls.Conn, cfg *config.Server, bonds *bond.Server) {
 	var clientMode byte
 	clientID, data, err := clientsdb.AcceptClientID(dtlsConn, func(id string, mode byte) error {
 		clientMode = mode
 		return admitClient(cfg, db, id, mode)
 	})
 	if err != nil {
-		logger.Warnf("Client ID from %s rejected: %v", conn.RemoteAddr(), err)
+		logger.Warnf("Client ID from %s rejected: %v", dtlsConn.RemoteAddr(), err)
 		return
 	}
 
-	logger.Infof("Session up: client=%s from=%s", clientID, conn.RemoteAddr())
+	logger.Infof("Session up: client=%s from=%s", clientID, dtlsConn.RemoteAddr())
 	switch {
 	case clientMode == clientsdb.ModeTCPBond:
 		tcpserver.HandleBond(ctx, logger, data, cfg.Proxy.Connect, cfg.KCP.Profile, bonds, clientID)
@@ -246,7 +268,59 @@ func handleAccepted(ctx context.Context, logger logx.Logger, db *clientsdb.DB, c
 	default:
 		udpserver.Handle(ctx, logger, data, cfg.Proxy.Connect)
 	}
-	logger.Infof("Session down: client=%s from=%s", clientID, conn.RemoteAddr())
+	logger.Infof("Session down: client=%s from=%s", clientID, dtlsConn.RemoteAddr())
+}
+
+// serveTelemost входит участником во встречу Телемоста и туннелирует DTLS поверх goloom.
+// v1: один клиент на встречу за раз - обслужив клиента, перезаходим для следующего.
+func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cfg *config.Server) {
+	bonds := &bond.Server{}
+	cert, err := dtlsdial.GenerateSelfSignedCert()
+	if err != nil {
+		logger.Errorf("telemost: self-signed cert: %v", err)
+		os.Exit(1)
+	}
+	opts := []dtls.ServerOption{
+		dtls.WithCertificates(cert),
+		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
+		dtls.WithCipherSuites(dtls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256),
+		dtls.WithConnectionIDGenerator(dtls.RandomCIDGenerator(8)),
+	}
+	logger.Infof("Telemost mode: join meeting, tunnel to %s", cfg.Proxy.Connect)
+	var backoff time.Duration
+	for ctx.Err() == nil {
+		sess, jerr := telemost.JoinGoloom(ctx, nil, cfg.TelemostLink, "freeturn")
+		if jerr != nil {
+			backoff = nextAcceptBackoff(backoff)
+			logger.Warnf("telemost join: %v, retry in %s", jerr, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			continue
+		}
+		backoff = 0
+		serveTelemostClient(ctx, logger, db, sess, cfg, bonds, opts)
+		_ = sess.Close()
+	}
+}
+
+func serveTelemostClient(ctx context.Context, logger logx.Logger, db *clientsdb.DB, sess *telemost.Session, cfg *config.Server, bonds *bond.Server, opts []dtls.ServerOption) {
+	dtlsConn, err := dtls.ServerWithOptions(sess, sess.RemoteAddr(), opts...)
+	if err != nil {
+		logger.Warnf("telemost: dtls server: %v", err)
+		return
+	}
+	defer func() { _ = dtlsConn.Close() }()
+	hsCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	if err := dtlsConn.HandshakeContext(hsCtx); err != nil {
+		logger.Warnf("telemost: handshake: %v", err)
+		return
+	}
+	logger.Infof("Telemost client connected")
+	handleDTLSConn(ctx, logger, db, dtlsConn, cfg, bonds)
 }
 
 // admitClient: режим клиента обязан совпасть с сервером, ID - быть в allowlist (если он есть).

@@ -199,6 +199,11 @@ func (s *Session) Run(ctx context.Context) (err error) {
 	appDialer := dnsdial.AppDialer(s.cfg.DNS.Mode)
 	dnsdial.InstallGlobalResolver(s.cfg.DNS.Mode)
 
+	// Телемост: транспорт поверх goloom SFU, без TURN/peer.
+	if s.cfg.Provider.Name == config.ProviderTelemost {
+		return s.runGoloom(ctx)
+	}
+
 	peer, err := resolvePeerUDP(ctx, appDialer.Resolver, s.cfg.Proxy.Peer)
 	if err != nil {
 		return fmt.Errorf("resolve peer addr: %w", err)

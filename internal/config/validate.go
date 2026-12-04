@@ -15,7 +15,8 @@ func Validate(c *Client) error {
 	if c == nil {
 		return errors.New("nil client config")
 	}
-	if c.Proxy.Peer == "" {
+	// Телемост не использует -peer: клиент входит участником во встречу (-links).
+	if c.Proxy.Peer == "" && c.Provider.Name != ProviderTelemost {
 		return errors.New("need peer address")
 	}
 
