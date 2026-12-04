@@ -18,6 +18,9 @@ env:
 jobs:
   build-ios:
     name: Build iOS XCFramework
+    # У форка нет macOS-раннера: без переменной BUILD_IOS джоба пропускается, а не висит
+    # в очереди до отмены (отменённая джоба красит весь релиз в failure).
+    if: ${{ vars.BUILD_IOS == 'true' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6.0.2
