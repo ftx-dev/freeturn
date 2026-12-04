@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -58,51 +57,6 @@ func TestJoinCode(t *testing.T) {
 		if got := joinCode(in); got != want {
 			t.Fatalf("joinCode(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestFetchGuestTurnCredentials(t *testing.T) {
-	var sawGet, sawPost bool
-	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Body != nil {
-			defer func() { _ = req.Body.Close() }()
-		}
-		switch req.Method {
-		case http.MethodGet:
-			sawGet = true
-			if !strings.Contains(req.Header.Get("Cookie"), "AUTHCODE=abc") {
-				t.Fatalf("session cookie not sent: %q", req.Header.Get("Cookie"))
-			}
-			if !strings.HasSuffix(req.URL.Path, "/joincall/CODE") {
-				t.Fatalf("GET path = %q", req.URL.Path)
-			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("<html>form</html>")), Header: http.Header{}}, nil
-		case http.MethodPost:
-			sawPost = true
-			if req.URL.Query().Get("st.call.link") != "CODE" || req.URL.Query().Get("st.cmd") != "anonymJoinCall" {
-				t.Fatalf("POST query = %q", req.URL.RawQuery)
-			}
-			body, _ := io.ReadAll(req.Body)
-			form, _ := url.ParseQuery(string(body))
-			if name := form.Get("st.call.anonymName"); name == "" || name == "Guest" {
-				t.Fatalf("guest name = %q, want generated name", name)
-			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sampleConversation)), Header: http.Header{}}, nil
-		default:
-			t.Fatalf("unexpected method %s", req.Method)
-			return nil, nil
-		}
-	})}
-
-	creds, err := FetchTurnCredentials(t.Context(), client, "https://ok.ru/joincall/CODE", Session{Cookies: "AUTHCODE=abc; JSESSIONID=s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sawGet || !sawPost {
-		t.Fatalf("flow incomplete: get=%v post=%v", sawGet, sawPost)
-	}
-	if creds.Password != "secretpass" || len(creds.ServerAddrs) != 2 {
-		t.Fatalf("creds = %+v", creds)
 	}
 }
 

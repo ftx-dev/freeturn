@@ -13,15 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/samosvalishe/free-turn-proxy/internal/namegen"
 )
 
 const (
-	joinPageURL   = "https://ok.ru/joincall/"
-	videoChatCall = "https://ok.ru/dk?cmd=VideoChatCall&st.call.dir=JOINING&st.call.ft=CALL_AUDIO&st.cmd=anonymJoinCall&st.location=landing_anonym&st.call.link="
-	joinTimeout   = 20 * time.Second
-	maxJoinBody   = 1 << 20
+	joinPageURL = "https://ok.ru/joincall/"
+	joinTimeout = 20 * time.Second
+	maxJoinBody = 1 << 20
 
 	// Срок годности TURN-кредов OK совпадает с VK (username = "<expiryUnix>:<userId>").
 	credentialLifetime = 10 * time.Minute
@@ -83,11 +80,13 @@ func FetchTurnCredentials(ctx context.Context, client *http.Client, link string,
 	if err != nil {
 		return TurnCredentials{}, err
 	}
-	// Вошедшему пользователю OK может сразу отдать страницу звонка с данными разговора.
-	if strings.Contains(page, convByLinkAttr) {
-		return parseConversation(page, time.Now())
+	// Вошедший пользователь получает страницу звонка с данными разговора
+	// (data-conversation-by-link). Анонимный гостевой вход OK закрыл: без этих
+	// данных сессия недействительна или звонок недоступен.
+	if !strings.Contains(page, convByLinkAttr) {
+		return TurnCredentials{}, ErrSessionRequired
 	}
-	return postVideoChatCall(ctx, &c, code, sess.UserAgent)
+	return parseConversation(page, time.Now())
 }
 
 // isLoginWall - OK открыл главную страницу для гостя вместо звонка: нужен вход в аккаунт.
@@ -116,44 +115,6 @@ func getJoinPage(ctx context.Context, c *http.Client, code, userAgent string) (s
 		return "", ErrSessionRequired
 	}
 	return string(body), nil
-}
-
-// shortcut: запрос входа взят из гостевого потока (anonymJoinCall); с сессией аккаунта он не
-// проверен на живом звонке - при отказе OK сверить с запросом веб-клиента после входа.
-func postVideoChatCall(ctx context.Context, c *http.Client, code, userAgent string) (TurnCredentials, error) {
-	// Имя гостя - как у обычного участника, а не одинаковое "Guest" у всех.
-	form := url.Values{"st.call.anonymName": {namegen.Generate()}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoChatCall+url.QueryEscape(code), strings.NewReader(form.Encode()))
-	if err != nil {
-		return TurnCredentials{}, fmt.Errorf("OK join: build join request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("Origin", "https://ok.ru")
-	req.Header.Set("Referer", joinPageURL+code)
-	if userAgent != "" {
-		req.Header.Set("User-Agent", userAgent)
-	}
-
-	resp, err := c.Do(req)
-	if err != nil {
-		return TurnCredentials{}, fmt.Errorf("OK join: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return TurnCredentials{}, fmt.Errorf("OK join: HTTP status %d", resp.StatusCode)
-	}
-	if isLoginWall(resp) {
-		return TurnCredentials{}, ErrSessionRequired
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJoinBody+1))
-	if err != nil {
-		return TurnCredentials{}, fmt.Errorf("OK join: read response: %w", err)
-	}
-	if len(body) > maxJoinBody {
-		return TurnCredentials{}, fmt.Errorf("OK join: response too large")
-	}
-	return parseConversation(string(body), time.Now())
 }
 
 // parseConversation извлекает TURN-реквизиты из HTML-атрибута data-conversation-by-link.

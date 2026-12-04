@@ -12,18 +12,21 @@ import (
 	"github.com/pion/stun/v4"
 )
 
-// countingClient отвечает sampleConversation на POST и считает обращения к сети.
+// countingClient отвечает sampleConversation на GET страницы звонка и считает обращения к сети.
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func countingClient(posts *int32) *http.Client {
 	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			defer func() { _ = req.Body.Close() }()
 		}
-		body := "<html>form</html>"
-		if req.Method == http.MethodPost {
-			atomic.AddInt32(posts, 1)
-			body = sampleConversation
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+		atomic.AddInt32(posts, 1)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sampleConversation)), Header: http.Header{}}, nil
 	})}
 }
 
