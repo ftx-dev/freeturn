@@ -63,9 +63,9 @@ func validateProvider(c *Client) error {
 	switch c.Provider.Name {
 	case ProviderDirect:
 		return nil
-	case ProviderVK, ProviderOK:
+	case ProviderVK, ProviderOK, ProviderTelemost:
 	default:
-		return fmt.Errorf("invalid -provider value %q: must be %s | %s | %s", c.Provider.Name, ProviderVK, ProviderOK, ProviderDirect)
+		return fmt.Errorf("invalid -provider value %q: must be %s | %s | %s | %s", c.Provider.Name, ProviderVK, ProviderOK, ProviderTelemost, ProviderDirect)
 	}
 	// vk/ok - реле: нужна хотя бы одна ссылка на звонок и положительный размер кеша.
 	if len(c.VK.Links) == 0 {
@@ -75,7 +75,7 @@ func validateProvider(c *Client) error {
 		return errors.New("-streams-per-cred must be positive")
 	}
 	// Гостевой вход OK не авторизуется под аккаунтом: -platform/-vk-cookies-file не применяются.
-	if c.Provider.Name == ProviderOK {
+	if c.Provider.Name == ProviderOK || c.Provider.Name == ProviderTelemost {
 		return nil
 	}
 	switch c.VK.Platform {

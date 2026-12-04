@@ -68,19 +68,21 @@ type ProviderOpts struct {
 }
 
 const (
-	ProviderVK     = "vk"
-	ProviderOK     = "ok"
-	ProviderDirect = "direct"
+	ProviderVK       = "vk"
+	ProviderOK       = "ok"
+	ProviderTelemost = "telemost"
+	ProviderDirect   = "direct"
 
 	// Сервисы звонков для -provider-origin: выбирают реле-провайдер.
-	OriginVK = "vk.ru"
-	OriginOK = "ok.ru"
+	OriginVK       = "vk.ru"
+	OriginOK       = "ok.ru"
+	OriginTelemost = "telemost.yandex.ru"
 )
 
 // relayProvider сообщает, идёт ли трафик через TURN-реле сервиса звонков (vk/ok),
 // а не напрямую (direct). Реле-провайдерам нужны ссылки на звонок.
 func (p ProviderOpts) relayProvider() bool {
-	return p.Name == ProviderVK || p.Name == ProviderOK
+	return p.Name == ProviderVK || p.Name == ProviderOK || p.Name == ProviderTelemost
 }
 
 type DNSOpts struct {

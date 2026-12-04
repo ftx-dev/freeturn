@@ -206,8 +206,10 @@ func resolveProviderOrigin(provider, origin string) (string, error) {
 		p = ProviderVK
 	case OriginOK:
 		p = ProviderOK
+	case OriginTelemost:
+		p = ProviderTelemost
 	default:
-		return "", fmt.Errorf("invalid -provider-origin value %q: must be %s | %s", origin, OriginVK, OriginOK)
+		return "", fmt.Errorf("invalid -provider-origin value %q: must be %s | %s | %s", origin, OriginVK, OriginOK, OriginTelemost)
 	}
 	if provider == ProviderDirect {
 		return "", fmt.Errorf("-provider-origin %s requires relay mode, not -provider %s", origin, ProviderDirect)
@@ -219,8 +221,11 @@ func resolveProviderOrigin(provider, origin string) (string, error) {
 // VK - .../call/join/<code>, OK - .../joincall/<code>.
 func normalizeCallLinks(provider, links, link string) []string {
 	sep := "join/"
-	if provider == ProviderOK {
+	switch provider {
+	case ProviderOK:
 		sep = "joincall/"
+	case ProviderTelemost:
+		sep = "/j/"
 	}
 	return splitCallLinks(links, link, sep)
 }
