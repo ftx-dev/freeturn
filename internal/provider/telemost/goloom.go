@@ -54,6 +54,12 @@ const (
 // vp8Keyframe: VP8 payload-дескриптор (S=1,PID=0) + заголовок ключевого кадра 320x240.
 var vp8Keyframe = []byte{0x10, 0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00}
 
+// vp8Delta - тот же префикс той же длины, но межкадровый кадр (P=1). Живое видео - это
+// редкие ключевые кадры и поток межкадровых; поток из одних ключевых SFU прореживал.
+var vp8Delta = []byte{0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+
+const goloomKeyEvery = time.Second
+
 // goloomCaps - capabilitiesOffer как у веб-клиента Телемоста; с усечённым набором SFU
 // рвёт сессию. dataChannelSharing/VP8 оставляем - это несущий кодек данных.
 const goloomCaps = `{"offerAnswerMode":["SEPARATE"],"initialSubscriberOffer":["ON_HELLO"],"slotsMode":["FROM_CONTROLLER"],"simulcastMode":["DISABLED","STATIC"],"selfVadStatus":["FROM_SERVER","FROM_CLIENT"],"dataChannelSharing":["TO_RTP"],"videoEncoderConfig":["NO_CONFIG","ONLY_INIT_CONFIG","RUNTIME_CONFIG"],"dataChannelVideoCodec":["VP8","UNIQUE_CODEC_FROM_TRACK_DESCRIPTION"],"bandwidthLimitationReason":["BANDWIDTH_REASON_DISABLED","BANDWIDTH_REASON_ENABLED"],"sdkDefaultDeviceManagement":["SDK_DEFAULT_DEVICE_MANAGEMENT_DISABLED","SDK_DEFAULT_DEVICE_MANAGEMENT_ENABLED"],"joinOrderLayout":["JOIN_ORDER_LAYOUT_DISABLED","JOIN_ORDER_LAYOUT_ENABLED"],"pinLayout":["PIN_LAYOUT_DISABLED"],"sendSelfViewVideoSlot":["SEND_SELF_VIEW_VIDEO_SLOT_DISABLED","SEND_SELF_VIEW_VIDEO_SLOT_ENABLED"],"serverLayoutTransition":["SERVER_LAYOUT_TRANSITION_DISABLED"],"sdkPublisherOptimizeBitrate":["SDK_PUBLISHER_OPTIMIZE_BITRATE_DISABLED","SDK_PUBLISHER_OPTIMIZE_BITRATE_FULL","SDK_PUBLISHER_OPTIMIZE_BITRATE_ONLY_SELF"],"sdkNetworkLostDetection":["SDK_NETWORK_LOST_DETECTION_DISABLED"],"sdkNetworkPathMonitor":["SDK_NETWORK_PATH_MONITOR_DISABLED"],"publisherVp9":["PUBLISH_VP9_DISABLED","PUBLISH_VP9_ENABLED"],"svcMode":["SVC_MODE_DISABLED","SVC_MODE_L3T3","SVC_MODE_L3T3_KEY"],"subscriberOfferAsyncAck":["SUBSCRIBER_OFFER_ASYNC_ACK_DISABLED","SUBSCRIBER_OFFER_ASYNC_ACK_ENABLED"],"androidBluetoothRoutingFix":["ANDROID_BLUETOOTH_ROUTING_FIX_DISABLED"],"fixedIceCandidatesPoolSize":["FIXED_ICE_CANDIDATES_POOL_SIZE_DISABLED"],"sdkAndroidTelecomIntegration":["SDK_ANDROID_TELECOM_INTEGRATION_DISABLED"],"setActiveCodecsMode":["SET_ACTIVE_CODECS_MODE_DISABLED","SET_ACTIVE_CODECS_MODE_VIDEO_ONLY"],"subscriberDtlsPassiveMode":["SUBSCRIBER_DTLS_PASSIVE_MODE_DISABLED","SUBSCRIBER_DTLS_PASSIVE_MODE_ENABLED"],"publisherOpusDred":["PUBLISHER_OPUS_DRED_DISABLED"],"publisherOpusLowBitrate":["PUBLISHER_OPUS_LOW_BITRATE_DISABLED"],"sdkAndroidDestroySessionOnTaskRemoved":["SDK_ANDROID_DESTROY_SESSION_ON_TASK_REMOVED_DISABLED"],"publisherOpusDredAndroid":["PUBLISHER_OPUS_DRED_ANDROID_DISABLED"],"publisherOpusDredIos":["PUBLISHER_OPUS_DRED_IOS_DISABLED"],"subscriberOpusDredAndroid":["SUBSCRIBER_OPUS_DRED_ANDROID_DISABLED"],"subscriberOpusDredIos":["SUBSCRIBER_OPUS_DRED_IOS_DISABLED"],"svcModes":["FALSE"],"reportTelemetryModes":["TRUE"],"keepDefaultDevicesModes":["FALSE"]}`
@@ -158,9 +164,11 @@ type Session struct {
 	leaveUID string        // uid отправленного leave; ack закрывает leaveAck
 	leaveAck chan struct{} // под wmu
 
-	wmuRTP sync.Mutex
-	wseq   uint16
-	wts    uint32
+	wmuRTP  sync.Mutex
+	lastKey time.Time   // последний ключевой кадр (под wmuRTP)
+	keyNext atomic.Bool // встреча просит ключевой кадр
+	wseq    uint16
+	wts     uint32
 	// flushArmed: таймер пустого кадра взведён (под wmuRTP).
 	flushArmed bool
 	// resendBudget - жетоны на повторы по ARQ (под wmuRTP), см. arqBudgetPerSend.
@@ -408,6 +416,10 @@ func (s *Session) handshake(conn connectionResponse, name string) error {
 			}
 			if pkts, perr := rtcp.Unmarshal(buf[:n]); perr == nil {
 				for _, p := range pkts {
+					switch p.(type) {
+					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+						s.keyNext.Store(true)
+					}
 					if nk, ok := p.(*rtcp.TransportLayerNack); ok {
 						for _, pr := range nk.Nacks {
 							s.stats.nacked.Add(uint64(len(pr.PacketList())))
@@ -781,6 +793,13 @@ func (s *Session) frame(dst uint32, id uint16, idx, cnt uint8, data []byte) []by
 }
 
 func (s *Session) writeRTPLocked(pl []byte) error {
+	// Ключевой кадр - раз в секунду и по запросу встречи (PLI/FIR), остальные межкадровые.
+	if now := time.Now(); s.keyNext.Swap(false) || now.Sub(s.lastKey) >= goloomKeyEvery {
+		s.lastKey = now
+		copy(pl, vp8Keyframe)
+	} else {
+		copy(pl, vp8Delta)
+	}
 	s.txPackets.Add(1)
 	s.txBytes.Add(uint64(len(pl) + 12))
 	s.wseq++

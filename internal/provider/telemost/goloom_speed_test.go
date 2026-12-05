@@ -91,10 +91,14 @@ func TestGoloomSpeedLive(t *testing.T) {
 		t.Logf("%s %5.1f Мбит/с: дошло %d/%d (%.0f%%) = %.2f Мбит/с", dir, mbps, got, sent,
 			100*float64(got)/float64(sent), float64(got)*float64(size)*8/8/1e6)
 	}
-	for _, m := range []float64{0.5, 1, 2, 4, 8} {
+	steps := []float64{0.5, 1, 2, 4, 8}
+	if os.Getenv("SPEED_HIGH") == "1" { // ступени до 25 Мбит/с
+		steps = []float64{4, 8, 16, 25}
+	}
+	for _, m := range steps {
 		run("клиент->сервер", m, func() { _, _ = cli.Write(pkt) })
 	}
-	for _, m := range []float64{0.5, 1, 2, 4, 8} {
+	for _, m := range steps {
 		run("сервер->клиент", m, func() { _, _ = pc.WriteTo(pkt, nil) })
 	}
 	t.Logf("сервер: %s", srv.Stats())
