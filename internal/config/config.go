@@ -59,8 +59,10 @@ const (
 type VKOpts struct {
 	Links          []string
 	StreamsPerCred int
-	CookiesFile    string
-	Platform       Platform
+	// TelemostPerf - режим потока встречи Телемоста: eco | balanced | fast.
+	TelemostPerf string
+	CookiesFile  string
+	Platform     Platform
 }
 
 type ProviderOpts struct {

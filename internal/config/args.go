@@ -28,6 +28,7 @@ func ClientArgs(c *Client) []string {
 	addIf(c.TURN.Port != "", "-port", c.TURN.Port)
 	addIf(c.TURN.N != def.TURN.N, "-n", strconv.Itoa(c.TURN.N))
 	addIf(c.VK.StreamsPerCred != def.VK.StreamsPerCred, "-streams-per-cred", strconv.Itoa(c.VK.StreamsPerCred))
+	addIf(c.VK.TelemostPerf != "", "-telemost-perf", c.VK.TelemostPerf)
 	addIf(c.TURN.TransportUDP != def.TURN.TransportUDP, "-transport", TransportUDP)
 	addIf(c.Proxy.Mode != def.Proxy.Mode, "-mode", string(c.Proxy.Mode))
 	addIf(c.Proxy.Bond, "-bond")

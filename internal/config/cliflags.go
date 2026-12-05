@@ -54,6 +54,7 @@ func ParseClient(args []string, errOut io.Writer) (*Client, error) {
 	fs.BoolVar(&r.GenObfKey, "gen-obf-key", r.GenObfKey, "напечатать новый -obf-key и выйти")
 	fs.DurationVar(&r.ObfTiming, "obf-timing", r.ObfTiming, "межпакетная задержка для RTP-мимикрии (напр. 20ms); 0=выкл")
 	fs.IntVar(&r.StreamsPerCred, "streams-per-cred", r.StreamsPerCred, "TURN-потоков на один кеш creds; -provider vk | ok")
+	fs.StringVar(&r.TelemostPerf, "telemost-perf", r.TelemostPerf, "режим потока встречи: eco | balanced | fast; -provider telemost")
 	fs.BoolVar(&r.Debug, "debug", r.Debug, "подробные debug-логи")
 	fs.StringVar(&r.VKCookiesFile, "vk-cookies-file", r.VKCookiesFile, "путь к файлу с куками VK или vk_session.json; иначе сохранённая сессия или VK_COOKIES; только -provider vk")
 	fs.StringVar(&r.Platform, "platform", r.Platform, "класс устройства профиля VK-auth: desktop | mobile; только -provider vk")

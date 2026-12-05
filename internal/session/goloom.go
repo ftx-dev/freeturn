@@ -114,6 +114,7 @@ func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certi
 	}
 	defer sess.Close()
 	c.sess.Store(sess)
+	sess.SetPerf(s.cfg.VK.TelemostPerf)
 
 	conn, err := dtls.ClientWithOptions(sess, sess.RemoteAddr(),
 		dtls.WithCertificates(cert),

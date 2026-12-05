@@ -53,6 +53,7 @@ type proxyJSON struct {
 type vkJSON struct {
 	Links          []string `json:"links"`
 	StreamsPerCred int      `json:"streamsPerCred"`
+	TelemostPerf   string   `json:"telemostPerf,omitempty"`
 	Platform       string   `json:"platform"`
 }
 
@@ -137,6 +138,7 @@ func defaultClientJSON() ClientJSON {
 		KCP:   kcpJSONFrom(r.KCP),
 		VK: vkJSON{
 			StreamsPerCred: r.StreamsPerCred,
+			TelemostPerf:   r.TelemostPerf,
 			Platform:       r.Platform,
 		},
 		Obf: obfJSON{
@@ -167,6 +169,7 @@ func (j ClientJSON) toRaw() raw {
 
 		N:              j.TURN.N,
 		StreamsPerCred: j.VK.StreamsPerCred,
+		TelemostPerf:   j.VK.TelemostPerf,
 		Transport:      j.TURN.Transport,
 		Mode:           j.Proxy.Mode,
 		Bond:           j.Proxy.Bond,

@@ -9,6 +9,9 @@ import (
 
 const scheme = "freeturn://"
 
+// schemeMulti - та же ссылка с несколькими ссылками на звонки (разных сервисов).
+const schemeMulti = "freeturnx://"
+
 const currentVersion = 1
 
 // Config представляет параметры подключения из share-ссылки freeturn://.
@@ -31,38 +34,46 @@ type Config struct {
 	KCP            *KCP
 	Comment        string
 	VKLink         string
-	WGConf         string
+	// VKLinks - все ссылки на звонки (freeturnx://); VKLink - первая из них.
+	VKLinks []string
+	WGConf  string
 }
 
 // wire - JSON-схема freeturn:// ссылок.
 type wire struct {
-	V              int    `json:"v"`
-	Provider       string `json:"provider"`
-	Peer           string `json:"peer"`
-	Transport      string `json:"transport,omitempty"`
-	Mode           string `json:"mode,omitempty"`
-	Bond           bool   `json:"bond,omitempty"`
-	Obf            string `json:"obf,omitempty"`
-	Key            string `json:"key,omitempty"`
-	TimingMs       int    `json:"timing,omitempty"`
-	N              int    `json:"n,omitempty"`
-	StreamsPerCred int    `json:"spc,omitempty"`
-	ClientID       string `json:"cid,omitempty"`
-	Listen         string `json:"listen,omitempty"`
-	DNSMode        string `json:"dns,omitempty"`
-	DNSServers     string `json:"dnss,omitempty"`
-	KCP            *KCP   `json:"kcp,omitempty"`
-	Name           string `json:"name,omitempty"`
-	VK             string `json:"vk,omitempty"`
-	WGConf         string `json:"wg,omitempty"`
+	V              int      `json:"v"`
+	Provider       string   `json:"provider"`
+	Peer           string   `json:"peer"`
+	Transport      string   `json:"transport,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	Bond           bool     `json:"bond,omitempty"`
+	Obf            string   `json:"obf,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	TimingMs       int      `json:"timing,omitempty"`
+	N              int      `json:"n,omitempty"`
+	StreamsPerCred int      `json:"spc,omitempty"`
+	ClientID       string   `json:"cid,omitempty"`
+	Listen         string   `json:"listen,omitempty"`
+	DNSMode        string   `json:"dns,omitempty"`
+	DNSServers     string   `json:"dnss,omitempty"`
+	KCP            *KCP     `json:"kcp,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	VK             string   `json:"vk,omitempty"`
+	WGConf         string   `json:"wg,omitempty"`
+	Links          []string `json:"links,omitempty"`
 }
 
 // Parse разбирает строку freeturn://<base64url(json)>.
 func Parse(s string) (*Config, error) {
-	if !strings.HasPrefix(s, scheme) {
-		return nil, errors.New("invalid scheme, expected freeturn://")
+	var payload string
+	switch {
+	case strings.HasPrefix(s, schemeMulti):
+		payload = strings.TrimPrefix(s, schemeMulti)
+	case strings.HasPrefix(s, scheme):
+		payload = strings.TrimPrefix(s, scheme)
+	default:
+		return nil, errors.New("invalid scheme, expected freeturn:// or freeturnx://")
 	}
-	payload := strings.TrimPrefix(s, scheme)
 	if payload == "" {
 		return nil, errors.New("empty payload")
 	}
@@ -104,7 +115,8 @@ func Parse(s string) (*Config, error) {
 		DNSServers:     w.DNSServers,
 		KCP:            w.KCP,
 		Comment:        w.Name,
-		VKLink:         w.VK,
+		VKLink:         firstNonEmpty(w.VK, w.Links),
+		VKLinks:        w.Links,
 		WGConf:         w.WGConf,
 	}, nil
 }
@@ -126,8 +138,12 @@ func (c *Config) String() string {
 		DNSServers:     c.DNSServers,
 		KCP:            c.KCP,
 		Name:           c.Comment,
-		VK:             c.VKLink,
+		VK:             firstNonEmpty(c.VKLink, c.VKLinks),
 		WGConf:         c.WGConf,
+	}
+	prefix := scheme
+	if len(c.VKLinks) > 1 {
+		w.Links, prefix = c.VKLinks, schemeMulti
 	}
 	if c.ObfProfile != "" && c.ObfProfile != "none" {
 		w.Obf = c.ObfProfile
@@ -139,7 +155,19 @@ func (c *Config) String() string {
 	if err != nil {
 		return ""
 	}
-	return scheme + base64.RawURLEncoding.EncodeToString(raw)
+	return prefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// IsLink: строка - share-ссылка freeturn:// или freeturnx://.
+func IsLink(s string) bool {
+	return strings.HasPrefix(s, scheme) || strings.HasPrefix(s, schemeMulti)
+}
+
+func firstNonEmpty(first string, rest []string) string {
+	if first != "" || len(rest) == 0 {
+		return first
+	}
+	return rest[0]
 }
 
 type KCP struct {

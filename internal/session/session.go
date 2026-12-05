@@ -433,6 +433,7 @@ func (s *Session) watch(ctx context.Context, cancel context.CancelFunc) error {
 
 	deadline := time.Now().Add(s.opts.ConnectTimeout)
 	everConnected := false
+	var gate dataGate
 
 	for {
 		select {
@@ -451,7 +452,7 @@ func (s *Session) watch(ctx context.Context, cancel context.CancelFunc) error {
 			}
 
 			phase := PhaseConnecting
-			if n > 0 {
+			if gate.connected(n > 0, s.rxCounter()) {
 				phase = PhaseConnected
 			}
 			s.setStatus(phase, n, "")
@@ -548,6 +549,36 @@ func (s *Session) localConn(ctx context.Context) (net.PacketConn, error) {
 		return nil, fmt.Errorf("udprelay listen %s: %w", s.cfg.Proxy.Listen, err)
 	}
 	return conn, nil
+}
+
+// rxCounter - принятое от сервера (прикладные данные); -1 - счётчики выключены.
+func (s *Session) rxCounter() int64 {
+	st := s.trafficStats()
+	if st == nil {
+		return -1
+	}
+	_, rx := st.Counters()
+	return int64(rx)
+}
+
+// dataGate: «подключено» - только когда после подъёма соединения от сервера пришли
+// данные. Поднятый DTLS ещё не значит, что туннель работает (Телемост: туннель
+// поднят, а ответы WireGuard не доходили).
+type dataGate struct {
+	wasUp  bool
+	lastRx int64 // приём на прошлом тике
+	baseRx int64 // приём до подъёма текущего соединения
+}
+
+func (g *dataGate) connected(up bool, rx int64) bool {
+	if up && !g.wasUp {
+		g.baseRx = g.lastRx
+	}
+	g.wasUp, g.lastRx = up, rx
+	if !up {
+		return false
+	}
+	return rx < 0 || rx > g.baseRx
 }
 
 func (s *Session) trafficStats() *stats.Stats {

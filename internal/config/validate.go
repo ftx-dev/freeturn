@@ -75,6 +75,11 @@ func validateProvider(c *Client) error {
 	if c.VK.StreamsPerCred <= 0 {
 		return errors.New("-streams-per-cred must be positive")
 	}
+	switch c.VK.TelemostPerf {
+	case "", "eco", "balanced", "fast":
+	default:
+		return errors.New("-telemost-perf: eco | balanced | fast")
+	}
 	// Гостевой вход OK не авторизуется под аккаунтом: -platform/-vk-cookies-file не применяются.
 	if c.Provider.Name == ProviderOK || c.Provider.Name == ProviderTelemost {
 		return nil

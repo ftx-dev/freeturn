@@ -375,3 +375,28 @@ func TestNewDirectIgnoresLinks(t *testing.T) {
 		t.Fatalf("Total = %d, want 2", got)
 	}
 }
+
+func TestDataGateWaitsForServerData(t *testing.T) {
+	var g dataGate
+	steps := []struct {
+		up   bool
+		rx   int64
+		want bool
+	}{
+		{false, 0, false},
+		{true, 0, false},   // DTLS поднят, данных нет
+		{true, 92, true},   // первый ответ сервера
+		{false, 92, false}, // разрыв
+		{true, 92, false},  // новое соединение: старые байты не считаются
+		{true, 200, true},
+	}
+	for i, st := range steps {
+		if got := g.connected(st.up, st.rx); got != st.want {
+			t.Fatalf("шаг %d: connected(%v, %d) = %v, want %v", i, st.up, st.rx, got, st.want)
+		}
+	}
+	var off dataGate
+	if !off.connected(true, -1) {
+		t.Fatal("без счётчиков трафика - как раньше: поднято значит подключено")
+	}
+}

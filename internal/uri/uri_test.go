@@ -162,3 +162,19 @@ func TestKCPAbsentStaysNil(t *testing.T) {
 		t.Errorf("KCP = %+v, want nil", out.KCP)
 	}
 }
+
+func TestMultiLinkScheme(t *testing.T) {
+	one := &Config{Provider: "vk", Peer: "1.2.3.4:56000", VKLinks: []string{"https://vk.com/call/join/a"}}
+	if s := one.String(); !strings.HasPrefix(s, "freeturn://") {
+		t.Fatalf("одна ссылка - freeturn://, got %s", s)
+	}
+	links := []string{"https://vk.com/call/join/a", "https://telemost.yandex.ru/j/11122233344455"}
+	s := (&Config{Provider: "vk", Peer: "1.2.3.4:56000", VKLinks: links}).String()
+	if !strings.HasPrefix(s, "freeturnx://") || !IsLink(s) {
+		t.Fatalf("несколько ссылок - freeturnx://, got %s", s)
+	}
+	c, err := Parse(s)
+	if err != nil || c.VKLink != links[0] || len(c.VKLinks) != 2 {
+		t.Fatalf("parse: %+v %v", c, err)
+	}
+}

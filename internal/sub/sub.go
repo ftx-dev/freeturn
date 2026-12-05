@@ -90,7 +90,7 @@ func Parse(r io.Reader) (*Sub, error) {
 			if key, val, ok := metaField(line, "#"); ok {
 				s.setMeta(key, val)
 			}
-		case strings.HasPrefix(line, "freeturn://"):
+		case uri.IsLink(line):
 			cfg, err := uri.Parse(line)
 			if err != nil {
 				log().Warnf("[Sub] skipped invalid freeturn URI: %v", err)

@@ -12,7 +12,7 @@ import (
 
 // TestGoloomSpeedLive: пропускная способность WG-размерными пакетами (1340 Б), равномерно,
 // по 8 с на ступень, в обе стороны.
-// TELEMOST_LINK=... go test -run GoloomSpeedLive -v ./internal/provider/telemost/
+// TELEMOST_LINK=... [SPEED_PERF=fast] go test -run GoloomSpeedLive -v ./internal/provider/telemost/
 func TestGoloomSpeedLive(t *testing.T) {
 	link := telemostLinkEnv(t)
 	size := 1340
@@ -31,6 +31,7 @@ func TestGoloomSpeedLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cli.Close()
+	cli.SetPerf(os.Getenv("SPEED_PERF")) // eco | balanced | fast
 	go func() {
 		for ctx.Err() == nil {
 			_, _ = cli.Write([]byte("hello"))

@@ -125,6 +125,18 @@ func (a *arqState) accept(src uint32, id uint16, now time.Time) bool {
 	return true
 }
 
+// has: датаграмма id от src уже отдана (копию не собираем заново).
+func (a *arqState) has(src uint32, id uint16) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.rx[src]
+	if r == nil || !r.init {
+		return false
+	}
+	d := int16(r.max - id)
+	return d >= 0 && d < arqRing/2 && r.got[id%arqRing]
+}
+
 // due собирает номера, которые пора перезапросить, по отправителям.
 func (a *arqState) due(now time.Time) map[uint32][]uint16 {
 	a.mu.Lock()
@@ -164,11 +176,16 @@ func (a *arqState) forget(peer uint32) {
 func (s *Session) arqLoop() {
 	t := time.NewTicker(arqTick)
 	defer t.Stop()
+	nextPerf := time.Now().Add(goloomPerfEvery)
 	for {
 		select {
 		case <-s.closed:
 			return
 		case now := <-t.C:
+			if now.After(nextPerf) { // режим клиента сервер мог потерять или перезапуститься
+				nextPerf = now.Add(goloomPerfEvery)
+				s.sendPerf()
+			}
 			for src, ids := range s.arq.due(now) {
 				s.sendNack(src, ids)
 			}
@@ -207,11 +224,12 @@ func (s *Session) onNack(from uint32, body []byte) {
 		if len(pls) == 0 {
 			continue
 		}
+		bmax := s.perfTo(dst).budgetMax
 		if now := time.Now(); !s.budgetAt.IsZero() {
-			s.resendBudget = min(s.resendBudget+now.Sub(s.budgetAt).Seconds()*arqBudgetPerSec, arqBudgetMax)
+			s.resendBudget = min(s.resendBudget+now.Sub(s.budgetAt).Seconds()*arqBudgetPerSec, bmax)
 			s.budgetAt = now
 		} else {
-			s.resendBudget, s.budgetAt = arqBudgetMax/2, now
+			s.resendBudget, s.budgetAt = bmax/2, now
 		}
 		if s.resendBudget < 1 {
 			s.stats.resendSkipped.Add(1)

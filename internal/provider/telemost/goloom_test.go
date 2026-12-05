@@ -194,3 +194,25 @@ func TestARQRingLookup(t *testing.T) {
 		t.Fatal("чужой номер в той же ячейке кольца")
 	}
 }
+
+func TestPerfHintAndCopies(t *testing.T) {
+	srv := &Session{server: true, arq: newARQ()}
+	srv.onPerf(7, []byte{2}) // fast
+	srv.onPerf(8, []byte{9}) // неизвестный код - пропуск
+	if got := srv.perfTo(7); got.copies != 2 {
+		t.Fatalf("fast: копий %d, want 2", got.copies)
+	}
+	if got := srv.perfTo(8); got.copies != 1 || got.budgetMax != arqBudgetMax {
+		t.Fatalf("по умолчанию - balanced, got %+v", got)
+	}
+	cli := &Session{arq: newARQ()}
+	cli.perf = perfFor(PerfEco)
+	if cli.perfTo(0).budgetPerSend != 0.25 {
+		t.Fatal("клиент шлёт в своём режиме")
+	}
+	a := newARQ()
+	a.accept(5, 10, time.Now())
+	if !a.has(5, 10) || a.has(5, 11) || a.has(6, 10) {
+		t.Fatal("has: только уже отданная датаграмма")
+	}
+}

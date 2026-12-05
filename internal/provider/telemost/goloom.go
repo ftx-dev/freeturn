@@ -166,6 +166,10 @@ type Session struct {
 	// resendBudget - жетоны на повторы по ARQ (под wmuRTP), см. arqBudgetPerSend.
 	resendBudget float64
 	budgetAt     time.Time
+	// perf - режим своей отправки, peerPerf - режимы клиентов сервера (под wmuRTP).
+	perf     perfParams
+	perfMode string
+	peerPerf map[uint32]perfParams
 
 	stats GoloomStats
 	arq   *arqState
@@ -617,8 +621,12 @@ func (s *Session) onFragment(payload []byte) {
 			return
 		}
 	}
-	if cnt == 0 { // запрос повтора: список номеров датаграмм
-		s.onNack(src, body[:dlen])
+	if cnt == 0 { // служебный кадр: режим клиента или запрос повтора (список номеров)
+		if idx == goloomPerfIdx {
+			s.onPerf(src, body[:dlen])
+		} else {
+			s.onNack(src, body[:dlen])
+		}
 		return
 	}
 	s.stats.accepted.Add(1)
@@ -627,6 +635,10 @@ func (s *Session) onFragment(payload []byte) {
 
 	if cnt == 1 {
 		s.deliverOnce(src, id, frag)
+		return
+	}
+	if s.arq.has(src, id) { // копия или повтор уже собранной датаграммы
+		s.stats.dups.Add(1)
 		return
 	}
 	key := uint64(src)<<16 | uint64(id)
@@ -709,18 +721,26 @@ func (s *Session) writeTo(b []byte, dst uint32) (int, error) {
 	if cnt == 0 {
 		cnt = 1 // пустую датаграмму тоже передаём
 	}
+	perf := s.perfTo(dst)
 	pls := make([][]byte, 0, cnt)
 	for i := 0; i < cnt; i++ {
 		start := i * goloomMaxFragData
 		end := min(start+goloomMaxFragData, len(b))
-		pl := s.frame(dst, id, uint8(i), uint8(cnt), b[start:end])
-		pls = append(pls, pl)
-		if err := s.writeRTPLocked(pl); err != nil {
-			return 0, err
+		pls = append(pls, s.frame(dst, id, uint8(i), uint8(cnt), b[start:end]))
+	}
+	copies := 1
+	if len(b) <= perfCopyMax {
+		copies = perf.copies
+	}
+	for c := 0; c < copies; c++ {
+		for _, pl := range pls {
+			if err := s.writeRTPLocked(pl); err != nil {
+				return 0, err
+			}
 		}
 	}
 	s.arq.remember(dst, id, pls)
-	s.resendBudget = min(s.resendBudget+arqBudgetPerSend, arqBudgetMax)
+	s.resendBudget = min(s.resendBudget+perf.budgetPerSend, perf.budgetMax)
 	if !s.flushArmed {
 		s.flushArmed = true
 		time.AfterFunc(goloomFlushAfter, s.flush)

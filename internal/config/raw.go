@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ type raw struct {
 
 	N              int
 	StreamsPerCred int
+	TelemostPerf   string
 	Transport      string
 	Mode           string
 	Bond           bool
@@ -85,6 +87,9 @@ func (r *raw) applyURI(u *uri.Config) {
 
 	if u.VKLink != "" && r.Links == "" && r.Link == "" {
 		r.Links = u.VKLink
+		if len(u.VKLinks) > 1 { // freeturnx://: берём ссылки своего сервиса
+			r.Links = strings.Join(linksOfProvider(r.Provider, u.VKLinks), ",")
+		}
 	}
 	override(&r.Peer, u.Peer)
 	override(&r.ClientID, u.ClientID)
@@ -158,6 +163,7 @@ func assemble(r raw) (*Client, error) {
 		VK: VKOpts{
 			Links:          normalizeCallLinks(r.Provider, r.Links, r.Link),
 			StreamsPerCred: r.StreamsPerCred,
+			TelemostPerf:   strings.TrimSpace(r.TelemostPerf),
 			CookiesFile:    strings.TrimSpace(r.VKCookiesFile),
 			Platform:       platform,
 		},
@@ -228,6 +234,37 @@ func normalizeCallLinks(provider, links, link string) []string {
 		sep = "/j/"
 	}
 	return splitCallLinks(links, link, sep)
+}
+
+// linksOfProvider - ссылки на звонки сервиса provider (по домену). Голый код и ссылку
+// неизвестного домена оставляем: сервис по ним не определить.
+func linksOfProvider(provider string, links []string) []string {
+	var out []string
+	for _, l := range links {
+		host := l
+		if u, err := url.Parse(strings.TrimSpace(l)); err == nil && u.Host != "" {
+			host = strings.ToLower(u.Hostname())
+		} else {
+			out = append(out, l)
+			continue
+		}
+		var p string
+		switch {
+		case host == "ok.ru" || strings.HasSuffix(host, ".ok.ru") || strings.HasSuffix(host, "odnoklassniki.ru"):
+			p = ProviderOK
+		case strings.HasPrefix(host, "telemost.yandex.") || strings.HasPrefix(host, "telemost.360.yandex."):
+			p = ProviderTelemost
+		case host == "vk.com" || host == "vk.ru" || strings.HasSuffix(host, ".vk.com") || strings.HasSuffix(host, ".vk.ru"):
+			p = ProviderVK
+		}
+		if p == "" || p == provider {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		return links[:1]
+	}
+	return out
 }
 
 // normalizeVKLinks извлекает join-код звонка VK из URL или строки кода.
