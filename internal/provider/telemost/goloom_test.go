@@ -31,7 +31,7 @@ func TestGoloomFrameAddressing(t *testing.T) {
 	}
 	newS := func(self uint32, server bool) *Session {
 		return &Session{self: self, server: server, in: make(chan datagram, 8),
-			closed: make(chan struct{}), reasm: make(map[uint64]*partialDatagram)}
+			closed: make(chan struct{}), reasm: make(map[uint64]*partialDatagram), arq: newARQ()}
 	}
 
 	cli := newS(7, false)
@@ -146,3 +146,51 @@ func TestGoloomDataRelayLive(t *testing.T) {
 }
 
 var _ net.PacketConn = (*Session)(nil)
+
+func TestSummarizeSlots(t *testing.T) {
+	raw := []byte(`{"slots":[{"participantVideoByMid":{"participantId":"a","mid":"1","limitationReason":"NO_LIMITATION"}},{"participantVideoByMid":{"participantId":"b","mid":"","limitationReason":"BANDWIDTH"}},{"participant":{"participantId":"c"}},{}]}`)
+	if got, want := summarizeSlots(raw), "видео 1, без видео 1, BANDWIDTH 1"; got != want {
+		t.Fatalf("summarizeSlots = %q, want %q", got, want)
+	}
+}
+
+func TestARQGapsAndDuplicates(t *testing.T) {
+	a := newARQ()
+	now := time.Now()
+	for _, id := range []uint16{65534, 65535, 2} { // пропуски 0 и 1 через переполнение
+		if !a.accept(7, id, now) {
+			t.Fatalf("accept(%d) = false", id)
+		}
+	}
+	due := a.due(now)
+	if len(due[7]) != 2 {
+		t.Fatalf("due = %v, want ids 0 and 1", due)
+	}
+	if len(a.due(now)) != 0 {
+		t.Fatal("повтор раньше arqRetry")
+	}
+	if !a.accept(7, 0, now) || a.accept(7, 0, now) || a.accept(7, 2, now) {
+		t.Fatal("повтор должен приниматься один раз, дубликаты - отбрасываться")
+	}
+	for i := 1; i <= arqTries; i++ {
+		a.due(now.Add(time.Duration(i) * arqRetry))
+	}
+	if d := a.due(now.Add(10 * arqRetry)); len(d) != 0 {
+		t.Fatalf("после %d попыток номер должен сниматься, осталось %v", arqTries, d)
+	}
+	if !a.accept(7, 2+arqMaxGap+1, now) || len(a.due(now)) != 0 {
+		t.Fatal("большой скачок номера - сброс, а не сотни запросов")
+	}
+}
+
+func TestARQRingLookup(t *testing.T) {
+	a := newARQ()
+	id := a.nextID(0)
+	a.remember(0, id, [][]byte{{1}})
+	if got := a.lookup(0, id); len(got) != 1 {
+		t.Fatal("отправленная датаграмма не найдена")
+	}
+	if a.lookup(0, id+arqRing) != nil {
+		t.Fatal("чужой номер в той же ячейке кольца")
+	}
+}

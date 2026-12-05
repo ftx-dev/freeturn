@@ -17,6 +17,7 @@ import (
 	"github.com/bogdanfinn/websocket"
 	"github.com/google/uuid"
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -155,11 +156,11 @@ type Session struct {
 	wmuRTP sync.Mutex
 	wseq   uint16
 	wts    uint32
-	wid    uint16
 	// flushArmed: таймер пустого кадра взведён (под wmuRTP).
 	flushArmed bool
 
 	stats GoloomStats
+	arq   *arqState
 
 	lastRecv  atomic.Int64 // unix-нс последнего кадра ws (watchdog)
 	txPackets atomic.Uint64
@@ -251,6 +252,7 @@ func joinGoloom(ctx context.Context, httpClient *http.Client, link, name string,
 		self: randomPeerID(), server: server,
 		in: make(chan datagram, 256), closed: make(chan struct{}),
 		reasm:   make(map[uint64]*partialDatagram),
+		arq:     newARQ(),
 		peers:   make(map[uint32]*peerConn),
 		accepts: make(chan *peerConn, 16),
 	}
@@ -261,6 +263,7 @@ func joinGoloom(ctx context.Context, httpClient *http.Client, link, name string,
 	s.lastRecv.Store(time.Now().UnixNano())
 	go s.readLoop()
 	go s.keepalive()
+	go s.arqLoop()
 	return s, nil
 }
 
@@ -387,8 +390,18 @@ func (s *Session) handshake(conn connectionResponse, name string) error {
 	go func() {
 		buf := make([]byte, 1500)
 		for {
-			if _, _, rerr := vtr.Sender().Read(buf); rerr != nil {
+			n, _, rerr := vtr.Sender().Read(buf)
+			if rerr != nil {
 				return
+			}
+			if pkts, perr := rtcp.Unmarshal(buf[:n]); perr == nil {
+				for _, p := range pkts {
+					if nk, ok := p.(*rtcp.TransportLayerNack); ok {
+						for _, pr := range nk.Nacks {
+							s.stats.nacked.Add(uint64(len(pr.PacketList())))
+						}
+					}
+				}
 			}
 		}
 	}()
@@ -474,6 +487,9 @@ func (s *Session) readLoop() {
 		if raw, ok := env["subscriberSdpOffer"]; ok {
 			s.handleSubscriberOffer(raw)
 		}
+		if raw, ok := env["slotsConfig"]; ok {
+			s.stats.slots.Store(summarizeSlots(raw))
+		}
 		if raw, ok := env["webrtcIceCandidate"]; ok {
 			var cc struct {
 				Candidate string `json:"candidate"`
@@ -537,11 +553,17 @@ func (s *Session) handleSubscriberOffer(raw json.RawMessage) {
 // readTrack разбирает входящие RTP-пакеты чужого видео и собирает из них датаграммы.
 
 func (s *Session) readTrack(tr *webrtc.TrackRemote) {
+	var last uint16
+	first := true
 	for {
 		pkt, _, err := tr.ReadRTP()
 		if err != nil {
 			return
 		}
+		if d := pkt.SequenceNumber - last; !first && d > 1 && d < 0x8000 {
+			s.stats.rtpGaps.Add(uint64(d - 1))
+		}
+		first, last = false, pkt.SequenceNumber
 		s.onFragment(pkt.Payload)
 	}
 }
@@ -564,7 +586,7 @@ func (s *Session) onFragment(payload []byte) {
 	if cnt == 0 && dlen == 0 && src != 0 {
 		return // пустой кадр-выталкиватель (flush)
 	}
-	if cnt == 0 || idx >= cnt || dlen > len(body) || src == 0 {
+	if (cnt != 0 && idx >= cnt) || dlen > len(body) || src == 0 {
 		s.stats.junk.Add(1)
 		return
 	}
@@ -584,12 +606,16 @@ func (s *Session) onFragment(payload []byte) {
 			return
 		}
 	}
+	if cnt == 0 { // запрос повтора: список номеров датаграмм
+		s.onNack(src, body[:dlen])
+		return
+	}
 	s.stats.accepted.Add(1)
 	frag := make([]byte, dlen)
 	copy(frag, body[:dlen])
 
 	if cnt == 1 {
-		s.deliver(datagram{src, frag})
+		s.deliverOnce(src, id, frag)
 		return
 	}
 	key := uint64(src)<<16 | uint64(id)
@@ -616,8 +642,17 @@ func (s *Session) onFragment(payload []byte) {
 		for i := uint8(0); i < cnt; i++ {
 			out = append(out, p.frags[i]...)
 		}
-		s.deliver(datagram{src, out})
+		s.deliverOnce(src, id, out)
 	}
+}
+
+// deliverOnce отдаёт датаграмму, если она не дубликат уже принятой (повтор по ARQ).
+func (s *Session) deliverOnce(src uint32, id uint16, b []byte) {
+	if !s.arq.accept(src, id, time.Now()) {
+		s.stats.dups.Add(1)
+		return
+	}
+	s.deliver(datagram{src, b})
 }
 
 func (s *Session) evictOldest() {
@@ -658,35 +693,22 @@ func (s *Session) writeTo(b []byte, dst uint32) (int, error) {
 	}
 	s.wmuRTP.Lock()
 	defer s.wmuRTP.Unlock()
-	s.wid++
-	id := s.wid
+	id := s.arq.nextID(dst)
 	cnt := (len(b) + goloomMaxFragData - 1) / goloomMaxFragData
 	if cnt == 0 {
 		cnt = 1 // пустую датаграмму тоже передаём
 	}
+	pls := make([][]byte, 0, cnt)
 	for i := 0; i < cnt; i++ {
 		start := i * goloomMaxFragData
-		end := start + goloomMaxFragData
-		if end > len(b) {
-			end = len(b)
-		}
-		frag := b[start:end]
-		pl := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen+len(frag))
-		pl = append(pl, vp8Keyframe...)
-		var hdr [goloomHdrLen]byte
-		binary.BigEndian.PutUint32(hdr[0:4], s.self)
-		binary.BigEndian.PutUint32(hdr[4:8], dst)
-		binary.BigEndian.PutUint16(hdr[8:10], id)
-		hdr[10] = uint8(i)
-		hdr[11] = uint8(cnt)
-		binary.BigEndian.PutUint16(hdr[12:14], uint16(len(frag)))
-		pl = append(pl, hdr[:]...)
-		pl = append(pl, frag...)
-
+		end := min(start+goloomMaxFragData, len(b))
+		pl := s.frame(dst, id, uint8(i), uint8(cnt), b[start:end])
+		pls = append(pls, pl)
 		if err := s.writeRTPLocked(pl); err != nil {
 			return 0, err
 		}
 	}
+	s.arq.remember(dst, id, pls)
 	if !s.flushArmed {
 		s.flushArmed = true
 		time.AfterFunc(goloomFlushAfter, s.flush)
@@ -709,12 +731,21 @@ func (s *Session) flush() {
 		return
 	default:
 	}
-	pl := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen)
+	_ = s.writeRTPLocked(s.frame(0, 0, 0, 0, nil))
+}
+
+// frame - RTP-нагрузка: vp8Keyframe-префикс + [src dst id idx cnt len] + данные.
+func (s *Session) frame(dst uint32, id uint16, idx, cnt uint8, data []byte) []byte {
+	pl := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen+len(data))
 	pl = append(pl, vp8Keyframe...)
 	var hdr [goloomHdrLen]byte
 	binary.BigEndian.PutUint32(hdr[0:4], s.self)
+	binary.BigEndian.PutUint32(hdr[4:8], dst)
+	binary.BigEndian.PutUint16(hdr[8:10], id)
+	hdr[10], hdr[11] = idx, cnt
+	binary.BigEndian.PutUint16(hdr[12:14], uint16(len(data)))
 	pl = append(pl, hdr[:]...)
-	_ = s.writeRTPLocked(pl)
+	return append(pl, data...)
 }
 
 func (s *Session) writeRTPLocked(pl []byte) error {
@@ -827,14 +858,54 @@ var _ net.Conn = (*Session)(nil)
 // GoloomStats - счётчики приёма: где теряются данные, пришедшие из встречи.
 type GoloomStats struct {
 	rtp, junk, notMine, otherServer, accepted, overflow, tracks, offers atomic.Uint64
+	nacked, rtpGaps, nackSent, resent, dups                             atomic.Uint64
+	slots                                                               atomic.Value // string: сводка последнего slotsConfig
+}
+
+// summarizeSlots: сколько слотов видео нам выдала встреча и сколько из них реально
+// доставляются (limitationReason NO_LIMITATION); иначе - причины ограничения.
+func summarizeSlots(raw json.RawMessage) string {
+	var sc struct {
+		Slots []struct {
+			Video *struct {
+				Mid    string `json:"mid"`
+				Reason string `json:"limitationReason"`
+			} `json:"participantVideoByMid"`
+			Participant *struct{} `json:"participant"`
+		} `json:"slots"`
+	}
+	if json.Unmarshal(raw, &sc) != nil {
+		return "?"
+	}
+	bound, waiting := 0, 0
+	limited := map[string]int{}
+	for _, sl := range sc.Slots {
+		switch {
+		case sl.Video != nil && sl.Video.Reason == "NO_LIMITATION" && sl.Video.Mid != "":
+			bound++
+		case sl.Video != nil:
+			limited[sl.Video.Reason]++
+		case sl.Participant != nil:
+			waiting++
+		}
+	}
+	out := fmt.Sprintf("видео %d, без видео %d", bound, waiting)
+	for r, n := range limited {
+		out += fmt.Sprintf(", %s %d", r, n)
+	}
+	return out
 }
 
 // Stats - сводка приёма одной строкой для логов.
 func (s *Session) Stats() string {
 	st := &s.stats
-	return fmt.Sprintf("rtp %d (наши %d, чужим %d, другой сервер %d, мусор %d, переполнение %d), треков %d, офферов %d",
+	slots, _ := st.slots.Load().(string)
+	if slots == "" {
+		slots = "нет данных"
+	}
+	return fmt.Sprintf("rtp %d (наши %d, чужим %d, другой сервер %d, мусор %d, переполнение %d, пропуски номеров %d), NACK от встречи %d, повторы: запрошено %d, переслано %d, дублей %d, треков %d, офферов %d, слоты: %s",
 		st.rtp.Load(), st.accepted.Load(), st.notMine.Load(), st.otherServer.Load(), st.junk.Load(),
-		st.overflow.Load(), st.tracks.Load(), st.offers.Load())
+		st.overflow.Load(), st.rtpGaps.Load(), st.nacked.Load(), st.nackSent.Load(), st.resent.Load(), st.dups.Load(), st.tracks.Load(), st.offers.Load(), slots)
 }
 
 // Cause - почему сессия закрылась (nil, пока жива).

@@ -121,6 +121,8 @@ func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certi
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
 		dtls.WithCipherSuites(dtls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256),
 		dtls.WithConnectionIDGenerator(dtls.OnlySendCIDGenerator()),
+		// Повторы потерянных датаграмм приходят с опозданием на сотню записей.
+		dtls.WithReplayProtectionWindow(telemost.ReplayWindow),
 	)
 	if err != nil {
 		return fmt.Errorf("dtls: %w", err)

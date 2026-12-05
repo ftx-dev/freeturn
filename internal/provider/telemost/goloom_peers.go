@@ -78,6 +78,7 @@ func (p *peerConn) Close() error {
 	p.s.pmu.Lock()
 	if p.s.peers[p.id] == p {
 		delete(p.s.peers, p.id)
+		p.s.arq.forget(p.id)
 	}
 	p.s.pmu.Unlock()
 	p.shut()

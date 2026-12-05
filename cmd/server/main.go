@@ -274,6 +274,7 @@ func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cf
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
 		dtls.WithCipherSuites(dtls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256),
 		dtls.WithConnectionIDGenerator(dtls.RandomCIDGenerator(8)),
+		dtls.WithReplayProtectionWindow(telemost.ReplayWindow), // повторы потерянных датаграмм приходят с опозданием
 	}
 	logger.Infof("Telemost mode: join meeting, tunnel to %s", cfg.Proxy.Connect)
 	var backoff time.Duration
