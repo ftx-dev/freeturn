@@ -156,6 +156,8 @@ type Session struct {
 	wseq   uint16
 	wts    uint32
 	wid    uint16
+	// flushArmed: таймер пустого кадра взведён (под wmuRTP).
+	flushArmed bool
 
 	stats GoloomStats
 
@@ -559,6 +561,9 @@ func (s *Session) onFragment(payload []byte) {
 	cnt := h[11]
 	dlen := int(binary.BigEndian.Uint16(h[12:14]))
 	body := h[goloomHdrLen:]
+	if cnt == 0 && dlen == 0 && src != 0 {
+		return // пустой кадр-выталкиватель (flush)
+	}
 	if cnt == 0 || idx >= cnt || dlen > len(body) || src == 0 {
 		s.stats.junk.Add(1)
 		return
@@ -678,18 +683,49 @@ func (s *Session) writeTo(b []byte, dst uint32) (int, error) {
 		pl = append(pl, hdr[:]...)
 		pl = append(pl, frag...)
 
-		s.txPackets.Add(1)
-		s.txBytes.Add(uint64(len(pl) + 12))
-		s.wseq++
-		s.wts += 3000
-		if err := s.video.WriteRTP(&rtp.Packet{
-			Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: s.wseq, Timestamp: s.wts, Marker: true},
-			Payload: pl,
-		}); err != nil {
+		if err := s.writeRTPLocked(pl); err != nil {
 			return 0, err
 		}
 	}
+	if !s.flushArmed {
+		s.flushArmed = true
+		time.AfterFunc(goloomFlushAfter, s.flush)
+	}
 	return len(b), nil
+}
+
+// goloomFlushAfter: SFU встречи отдаёт кадр, только когда пришёл следующий. Редкая
+// датаграмма (рукопожатие WireGuard раз в 5 с) иначе висит до следующей и приходит
+// устаревшей - поэтому вслед за данными шлём пустой кадр.
+const goloomFlushAfter = 10 * time.Millisecond
+
+// flush выталкивает последний кадр из SFU пустым кадром (cnt=0, получатель его пропускает).
+func (s *Session) flush() {
+	s.wmuRTP.Lock()
+	defer s.wmuRTP.Unlock()
+	s.flushArmed = false
+	select {
+	case <-s.closed:
+		return
+	default:
+	}
+	pl := make([]byte, 0, len(vp8Keyframe)+goloomHdrLen)
+	pl = append(pl, vp8Keyframe...)
+	var hdr [goloomHdrLen]byte
+	binary.BigEndian.PutUint32(hdr[0:4], s.self)
+	pl = append(pl, hdr[:]...)
+	_ = s.writeRTPLocked(pl)
+}
+
+func (s *Session) writeRTPLocked(pl []byte) error {
+	s.txPackets.Add(1)
+	s.txBytes.Add(uint64(len(pl) + 12))
+	s.wseq++
+	s.wts += 3000
+	return s.video.WriteRTP(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: s.wseq, Timestamp: s.wts, Marker: true},
+		Payload: pl,
+	})
 }
 
 // Read возвращает одну датаграмму (семантика пакета: лишнее в неё не влезшее отбрасывается).
