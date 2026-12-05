@@ -113,6 +113,7 @@ func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certi
 		return fmt.Errorf("join: %w", err)
 	}
 	defer sess.Close()
+	c.sess.Store(sess)
 
 	conn, err := dtls.ClientWithOptions(sess, sess.RemoteAddr(),
 		dtls.WithCertificates(cert),
@@ -163,6 +164,7 @@ func (s *Session) goloomAttempt(ctx context.Context, link string, cert tls.Certi
 // goloomCounters - датаграммы на каждом участке моста: по ним видно, где теряется трафик.
 type goloomCounters struct {
 	fromApp, toSrv, fromSrv, toApp atomic.Uint64
+	sess                           atomic.Pointer[telemost.Session]
 }
 
 func (c *goloomCounters) report(ctx context.Context, log logx.Logger) {
@@ -176,7 +178,11 @@ func (c *goloomCounters) report(ctx context.Context, log logx.Logger) {
 		case <-t.C:
 			cur := [4]uint64{c.fromApp.Load(), c.toSrv.Load(), c.fromSrv.Load(), c.toApp.Load()}
 			if cur != last {
-				log.Infof("telemost: из туннеля %d -> на сервер %d; с сервера %d -> в туннель %d", cur[0], cur[1], cur[2], cur[3])
+				recv := ""
+				if ss := c.sess.Load(); ss != nil {
+					recv = "; приём встречи: " + ss.Stats()
+				}
+				log.Infof("telemost: из туннеля %d -> на сервер %d; с сервера %d -> в туннель %d%s", cur[0], cur[1], cur[2], cur[3], recv)
 				last = cur
 			}
 		}

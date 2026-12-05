@@ -313,7 +313,7 @@ func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cf
 		}
 		stop()
 		_ = sess.Close()
-		logger.Warnf("telemost: сессия встречи закрыта, перевход")
+		logger.Warnf("telemost: сессия встречи закрыта (%v; %s), перевход", sess.Cause(), sess.Stats())
 	}
 }
 

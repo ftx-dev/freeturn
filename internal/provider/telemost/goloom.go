@@ -157,6 +157,8 @@ type Session struct {
 	wts    uint32
 	wid    uint16
 
+	stats GoloomStats
+
 	lastRecv  atomic.Int64 // unix-нс последнего кадра ws (watchdog)
 	txPackets atomic.Uint64
 	txBytes   atomic.Uint64
@@ -508,6 +510,7 @@ func (s *Session) handleSubscriberOffer(raw json.RawMessage) {
 		})
 		sub.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 			if tr.Kind() == webrtc.RTPCodecTypeVideo {
+				s.stats.tracks.Add(1)
 				s.readTrack(tr)
 			}
 		})
@@ -521,7 +524,12 @@ func (s *Session) handleSubscriberOffer(raw json.RawMessage) {
 	}
 	_ = s.sub.SetLocalDescription(ans)
 	s.send(map[string]any{"uid": uuid.NewString(), "subscriberSdpAnswer": map[string]any{"sdp": ans.SDP, "pcSeq": o.PcSeq}})
-	s.requestVideoSlots()
+	s.stats.offers.Add(1)
+	// Слоты - только после первого оффера, дальше их продлевает keepalive: setSlots на
+	// каждый оффер провоцирует новый оффер, и подписчик бесконечно перестраивается.
+	if s.slotKey.Load() == 0 {
+		s.requestVideoSlots()
+	}
 }
 
 // readTrack разбирает входящие RTP-пакеты чужого видео и собирает из них датаграммы.
@@ -538,7 +546,9 @@ func (s *Session) readTrack(tr *webrtc.TrackRemote) {
 
 // onFragment: payload = vp8Keyframe-префикс + [src(4) dst(4) id(2) idx(1) cnt(1) len(2)] + данные.
 func (s *Session) onFragment(payload []byte) {
+	s.stats.rtp.Add(1)
 	if len(payload) < len(vp8Keyframe)+goloomHdrLen {
+		s.stats.junk.Add(1)
 		return
 	}
 	h := payload[len(vp8Keyframe):]
@@ -550,6 +560,7 @@ func (s *Session) onFragment(payload []byte) {
 	dlen := int(binary.BigEndian.Uint16(h[12:14]))
 	body := h[goloomHdrLen:]
 	if cnt == 0 || idx >= cnt || dlen > len(body) || src == 0 {
+		s.stats.junk.Add(1)
 		return
 	}
 	// Сервер слушает клиентов (dst=0), клиент - только адресованное ему и только от
@@ -560,12 +571,15 @@ func (s *Session) onFragment(payload []byte) {
 		}
 	} else {
 		if dst != s.self {
+			s.stats.notMine.Add(1)
 			return
 		}
 		if !s.peer.CompareAndSwap(0, src) && s.peer.Load() != src {
+			s.stats.otherServer.Add(1)
 			return
 		}
 	}
+	s.stats.accepted.Add(1)
 	frag := make([]byte, dlen)
 	copy(frag, body[:dlen])
 
@@ -620,6 +634,7 @@ func (s *Session) deliver(dg datagram) {
 	case s.in <- dg:
 	case <-s.closed:
 	default: // переполнение - роняем датаграмму (семантика UDP)
+		s.stats.overflow.Add(1)
 	}
 }
 
@@ -772,3 +787,26 @@ func (s *Session) SetReadDeadline(t time.Time) error {
 func (s *Session) SetWriteDeadline(time.Time) error { return nil }
 
 var _ net.Conn = (*Session)(nil)
+
+// GoloomStats - счётчики приёма: где теряются данные, пришедшие из встречи.
+type GoloomStats struct {
+	rtp, junk, notMine, otherServer, accepted, overflow, tracks, offers atomic.Uint64
+}
+
+// Stats - сводка приёма одной строкой для логов.
+func (s *Session) Stats() string {
+	st := &s.stats
+	return fmt.Sprintf("rtp %d (наши %d, чужим %d, другой сервер %d, мусор %d, переполнение %d), треков %d, офферов %d",
+		st.rtp.Load(), st.accepted.Load(), st.notMine.Load(), st.otherServer.Load(), st.junk.Load(),
+		st.overflow.Load(), st.tracks.Load(), st.offers.Load())
+}
+
+// Cause - почему сессия закрылась (nil, пока жива).
+func (s *Session) Cause() error {
+	select {
+	case <-s.closed:
+		return s.cause
+	default:
+		return nil
+	}
+}
