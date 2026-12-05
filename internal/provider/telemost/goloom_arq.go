@@ -17,6 +17,11 @@ const (
 	arqTick    = 20 * time.Millisecond
 	arqMaxGap  = 256 // больший скачок номера - сброс состояния, не потери
 	arqNackMax = 300 // номеров в одном кадре-запросе (<= goloomMaxFragData/2)
+	// Бюджет повторов: каждая новая датаграмма даёт полжетона, повтор тратит один.
+	// Без него при перегрузке повторы забивали канал ещё сильнее (обвал до 3%).
+	arqBudgetPerSend = 0.5
+	arqBudgetPerSec  = 20 // и столько в секунду всегда: редкому трафику повтор нужнее всего
+	arqBudgetMax     = 64
 )
 
 // ReplayWindow - окно защиты от повторов DTLS поверх goloom: перепосланная датаграмма
@@ -198,7 +203,22 @@ func (s *Session) onNack(from uint32, body []byte) {
 	defer s.wmuRTP.Unlock()
 	for i := 0; i+1 < len(body); i += 2 {
 		id := binary.BigEndian.Uint16(body[i:])
-		for _, pl := range s.arq.lookup(dst, id) {
+		pls := s.arq.lookup(dst, id)
+		if len(pls) == 0 {
+			continue
+		}
+		if now := time.Now(); !s.budgetAt.IsZero() {
+			s.resendBudget = min(s.resendBudget+now.Sub(s.budgetAt).Seconds()*arqBudgetPerSec, arqBudgetMax)
+			s.budgetAt = now
+		} else {
+			s.resendBudget, s.budgetAt = arqBudgetMax/2, now
+		}
+		if s.resendBudget < 1 {
+			s.stats.resendSkipped.Add(1)
+			continue
+		}
+		s.resendBudget--
+		for _, pl := range pls {
 			s.stats.resent.Add(1)
 			_ = s.writeRTPLocked(pl)
 		}

@@ -34,10 +34,7 @@ func TestGoloomSparseLive(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-	pc, err := srv.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc := acceptWithin(t, srv, 60*time.Second)
 	time.Sleep(10 * time.Second) // дать слотам привязаться
 	got := make(chan struct{}, 64)
 	go func() {

@@ -2,6 +2,9 @@ package telemost
 
 import (
 	"context"
+	"net"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +15,10 @@ import (
 // TELEMOST_LINK=... go test -run GoloomSpeedLive -v ./internal/provider/telemost/
 func TestGoloomSpeedLive(t *testing.T) {
 	link := telemostLinkEnv(t)
+	size := 1340
+	if v, _ := strconv.Atoi(os.Getenv("SPEED_SIZE")); v > 0 {
+		size = v
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	srv, err := ListenGoloom(ctx, nil, link, "S")
@@ -33,10 +40,8 @@ func TestGoloomSpeedLive(t *testing.T) {
 			}
 		}
 	}()
-	pc, err := srv.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
+	time.AfterFunc(59*time.Second, func() { t.Logf("клиент через 59 с: %s", cli.Stats()) })
+	pc := acceptWithin(t, srv, 60*time.Second)
 	time.Sleep(10 * time.Second)
 
 	var up, down atomic.Int64
@@ -47,7 +52,7 @@ func TestGoloomSpeedLive(t *testing.T) {
 			if e != nil {
 				return
 			}
-			if n == 1340 {
+			if n == size {
 				up.Add(1)
 			}
 		}
@@ -59,14 +64,14 @@ func TestGoloomSpeedLive(t *testing.T) {
 			if e != nil {
 				return
 			}
-			if n == 1340 {
+			if n == size {
 				down.Add(1)
 			}
 		}
 	}()
-	pkt := make([]byte, 1340)
+	pkt := make([]byte, size)
 	run := func(dir string, mbps float64, send func()) {
-		pps := mbps * 1e6 / 8 / 1340
+		pps := mbps * 1e6 / 8 / float64(size)
 		gap := time.Duration(float64(time.Second) / pps)
 		before := up.Load() + down.Load()
 		sent := 0
@@ -83,7 +88,7 @@ func TestGoloomSpeedLive(t *testing.T) {
 		time.Sleep(time.Second)
 		got := int(up.Load() + down.Load() - before)
 		t.Logf("%s %5.1f Мбит/с: дошло %d/%d (%.0f%%) = %.2f Мбит/с", dir, mbps, got, sent,
-			100*float64(got)/float64(sent), float64(got)*1340*8/8/1e6)
+			100*float64(got)/float64(sent), float64(got)*float64(size)*8/8/1e6)
 	}
 	for _, m := range []float64{0.5, 1, 2, 4, 8} {
 		run("клиент->сервер", m, func() { _, _ = cli.Write(pkt) })
@@ -93,4 +98,26 @@ func TestGoloomSpeedLive(t *testing.T) {
 	}
 	t.Logf("сервер: %s", srv.Stats())
 	t.Logf("клиент: %s", cli.Stats())
+}
+
+// acceptWithin ждёт клиента не дольше d: иначе тест падает штатно и сессии уходят из
+// встречи (по таймауту go test участники остались бы призраками на ~9 минут).
+func acceptWithin(t *testing.T, srv *Session, d time.Duration) net.PacketConn {
+	t.Helper()
+	type res struct {
+		pc  net.PacketConn
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() { pc, err := srv.Accept(); ch <- res{pc, err} }()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.pc
+	case <-time.After(d):
+		t.Fatalf("сервер не получил клиента за %s: %s", d, srv.Stats())
+		return nil
+	}
 }

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +36,7 @@ import (
 // адресованное ему, сервер берёт dst=0 и разводит клиентов по src (см. ListenGoloom).
 
 const (
-	goloomMaxFragData = 1360 // данных в RTP-пакете: WG-пакет (MTU 1280 + DTLS ≈ 1340) - один пакет
+	goloomMaxFragData = 1100 // данных в RTP-пакете: UDP ~1160 Б, в пределах ~1200 Б, как у WebRTC; крупнее встреча отбрасывает
 	goloomReasmLimit  = 64   // сколько недособранных датаграмм держим до эвикта
 	goloomHdrLen      = 14   // src(4) dst(4) id(2) idx(1) cnt(1) len(2)
 	goloomMaxPeers    = 64   // клиентов на один сервер; лишних новых отбрасываем
@@ -129,6 +131,9 @@ type partialDatagram struct {
 	seen  time.Time
 }
 
+// goloomDebug: GOLOOM_DEBUG=1 - печатать входящие сообщения сигнализации встречи.
+var goloomDebug = os.Getenv("GOLOOM_DEBUG") == "1"
+
 // Session - датаграммный net.Conn поверх одной встречи Телемоста.
 type Session struct {
 	ws    *websocket.Conn
@@ -158,6 +163,9 @@ type Session struct {
 	wts    uint32
 	// flushArmed: таймер пустого кадра взведён (под wmuRTP).
 	flushArmed bool
+	// resendBudget - жетоны на повторы по ARQ (под wmuRTP), см. arqBudgetPerSend.
+	resendBudget float64
+	budgetAt     time.Time
 
 	stats GoloomStats
 	arq   *arqState
@@ -455,6 +463,9 @@ func (s *Session) readLoop() {
 			return
 		}
 		s.lastRecv.Store(time.Now().UnixNano())
+		if goloomDebug {
+			log.Printf("goloom %s <- %.600s", map[bool]string{true: "S", false: "C"}[s.server], data)
+		}
 		var env map[string]json.RawMessage
 		if json.Unmarshal(data, &env) != nil {
 			continue
@@ -709,6 +720,7 @@ func (s *Session) writeTo(b []byte, dst uint32) (int, error) {
 		}
 	}
 	s.arq.remember(dst, id, pls)
+	s.resendBudget = min(s.resendBudget+arqBudgetPerSend, arqBudgetMax)
 	if !s.flushArmed {
 		s.flushArmed = true
 		time.AfterFunc(goloomFlushAfter, s.flush)
@@ -858,7 +870,7 @@ var _ net.Conn = (*Session)(nil)
 // GoloomStats - счётчики приёма: где теряются данные, пришедшие из встречи.
 type GoloomStats struct {
 	rtp, junk, notMine, otherServer, accepted, overflow, tracks, offers atomic.Uint64
-	nacked, rtpGaps, nackSent, resent, dups                             atomic.Uint64
+	nacked, rtpGaps, nackSent, resent, resendSkipped, dups              atomic.Uint64
 	slots                                                               atomic.Value // string: сводка последнего slotsConfig
 }
 
@@ -903,9 +915,15 @@ func (s *Session) Stats() string {
 	if slots == "" {
 		slots = "нет данных"
 	}
-	return fmt.Sprintf("rtp %d (наши %d, чужим %d, другой сервер %d, мусор %d, переполнение %d, пропуски номеров %d), NACK от встречи %d, повторы: запрошено %d, переслано %d, дублей %d, треков %d, офферов %d, слоты: %s",
-		st.rtp.Load(), st.accepted.Load(), st.notMine.Load(), st.otherServer.Load(), st.junk.Load(),
-		st.overflow.Load(), st.rtpGaps.Load(), st.nacked.Load(), st.nackSent.Load(), st.resent.Load(), st.dups.Load(), st.tracks.Load(), st.offers.Load(), slots)
+	pcState := func(pc *webrtc.PeerConnection) string {
+		if pc == nil {
+			return "нет"
+		}
+		return pc.ConnectionState().String()
+	}
+	return fmt.Sprintf("pub %s, sub %s; rtp %d (наши %d, чужим %d, другой сервер %d, мусор %d, переполнение %d, пропуски номеров %d), NACK от встречи %d, повторы: запрошено %d, переслано %d, сверх бюджета %d, дублей %d, треков %d, офферов %d, слоты: %s",
+		pcState(s.pub), pcState(s.sub), st.rtp.Load(), st.accepted.Load(), st.notMine.Load(), st.otherServer.Load(), st.junk.Load(),
+		st.overflow.Load(), st.rtpGaps.Load(), st.nacked.Load(), st.nackSent.Load(), st.resent.Load(), st.resendSkipped.Load(), st.dups.Load(), st.tracks.Load(), st.offers.Load(), slots)
 }
 
 // Cause - почему сессия закрылась (nil, пока жива).
