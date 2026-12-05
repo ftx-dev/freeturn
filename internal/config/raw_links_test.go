@@ -14,3 +14,16 @@ func TestLinksOfProvider(t *testing.T) {
 		t.Fatalf("нет своих - берём первую: %v", got)
 	}
 }
+
+func TestWorkspaceProviderSelection(t *testing.T) {
+	if p, err := resolveProviderOrigin(ProviderVK, OriginWorkspace); err != nil || p != ProviderWorkspace {
+		t.Fatalf("origin workspace: %q %v", p, err)
+	}
+	ws := "https://calls.myteam.mail.ru/join/Abc_1"
+	if got := linksOfProvider(ProviderWorkspace, []string{"https://vk.com/call/join/a", ws}); !reflect.DeepEqual(got, []string{ws}) {
+		t.Fatalf("ссылки workspace: %v", got)
+	}
+	if got := normalizeCallLinks(ProviderWorkspace, ws, ""); !reflect.DeepEqual(got, []string{ws}) {
+		t.Fatalf("ссылка-приглашение остаётся целой: %v", got)
+	}
+}

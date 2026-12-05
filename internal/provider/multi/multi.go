@@ -73,3 +73,12 @@ func (m *Provider) Close() {
 		}
 	}
 }
+
+// SetCaptchaSolver передаёт провайдерам пула (гости VK WorkSpace) решение капчи человеком.
+func (m *Provider) SetCaptchaSolver(solver provider.CaptchaSolver) {
+	for _, p := range m.providers {
+		if target, ok := p.(interface{ SetCaptchaSolver(provider.CaptchaSolver) }); ok {
+			target.SetCaptchaSolver(solver)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/workspace"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/bond"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/kcpmux"
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
@@ -64,9 +65,20 @@ func validateProvider(c *Client) error {
 	switch c.Provider.Name {
 	case ProviderDirect:
 		return nil
+	case ProviderWorkspace:
+		// Гостевой вход по приглашению: аккаунт и -platform не нужны.
+		if len(c.VK.Links) == 0 {
+			return errors.New("workspace: need at least one guest link (-links / -link)")
+		}
+		for _, link := range c.VK.Links {
+			if _, err := workspace.InviteCode(link); err != nil {
+				return err
+			}
+		}
+		return nil
 	case ProviderVK, ProviderOK, ProviderTelemost:
 	default:
-		return fmt.Errorf("invalid -provider value %q: must be %s | %s | %s | %s", c.Provider.Name, ProviderVK, ProviderOK, ProviderTelemost, ProviderDirect)
+		return fmt.Errorf("invalid -provider value %q: must be %s | %s | %s | %s | %s", c.Provider.Name, ProviderVK, ProviderOK, ProviderTelemost, ProviderWorkspace, ProviderDirect)
 	}
 	// vk/ok - реле: нужна хотя бы одна ссылка на звонок и положительный размер кеша.
 	if len(c.VK.Links) == 0 {

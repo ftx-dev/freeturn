@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/workspace"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/kcpmux"
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
 	"github.com/samosvalishe/free-turn-proxy/internal/uri"
@@ -141,6 +143,12 @@ func assemble(r raw) (*Client, error) {
 		tunnelMTU = tunnel.DefaultMTU
 	}
 
+	// Гостевая ссылка VK WorkSpace без -provider-origin: провайдер - workspace.
+	providerName := r.Provider
+	if providerName == ProviderVK && slices.ContainsFunc(splitCallLinks(r.Links, r.Link, "join/"), workspace.IsInvite) {
+		providerName = ProviderWorkspace
+	}
+
 	c := &Client{
 		TURN: TURNOpts{
 			Host:         r.Turn,
@@ -159,9 +167,9 @@ func assemble(r raw) (*Client, error) {
 			Listen: r.Listen,
 			Peer:   r.Peer,
 		},
-		Provider: ProviderOpts{Name: r.Provider},
+		Provider: ProviderOpts{Name: providerName},
 		VK: VKOpts{
-			Links:          normalizeCallLinks(r.Provider, r.Links, r.Link),
+			Links:          normalizeCallLinks(providerName, r.Links, r.Link),
 			StreamsPerCred: r.StreamsPerCred,
 			TelemostPerf:   strings.TrimSpace(r.TelemostPerf),
 			CookiesFile:    strings.TrimSpace(r.VKCookiesFile),
@@ -214,8 +222,10 @@ func resolveProviderOrigin(provider, origin string) (string, error) {
 		p = ProviderOK
 	case OriginTelemost:
 		p = ProviderTelemost
+	case OriginWorkspace:
+		p = ProviderWorkspace
 	default:
-		return "", fmt.Errorf("invalid -provider-origin value %q: must be %s | %s | %s", origin, OriginVK, OriginOK, OriginTelemost)
+		return "", fmt.Errorf("invalid -provider-origin value %q: must be %s | %s | %s | %s", origin, OriginVK, OriginOK, OriginTelemost, OriginWorkspace)
 	}
 	if provider == ProviderDirect {
 		return "", fmt.Errorf("-provider-origin %s requires relay mode, not -provider %s", origin, ProviderDirect)
@@ -254,6 +264,8 @@ func linksOfProvider(provider string, links []string) []string {
 			p = ProviderOK
 		case strings.HasPrefix(host, "telemost.yandex.") || strings.HasPrefix(host, "telemost.360.yandex."):
 			p = ProviderTelemost
+		case host == workspace.InviteHost:
+			p = ProviderWorkspace
 		case host == "vk.com" || host == "vk.ru" || strings.HasSuffix(host, ".vk.com") || strings.HasSuffix(host, ".vk.ru"):
 			p = ProviderVK
 		}
@@ -281,6 +293,10 @@ func splitCallLinks(links, link, sep string) []string {
 	for _, item := range items {
 		item = strings.TrimSpace(item)
 		if item == "" {
+			continue
+		}
+		if workspace.IsInvite(item) {
+			out = append(out, item)
 			continue
 		}
 		parts := strings.Split(item, sep)

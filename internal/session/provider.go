@@ -13,6 +13,7 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/ok"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/telemost"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk"
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/workspace"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/allocpace"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/udprelay"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/turndial"
@@ -30,6 +31,12 @@ func (s *Session) link(dialer net.Dialer, peer *net.UDPAddr) (udprelay.AuthHandl
 	prov, acc, err := buildProvider(s.cfg, dialer, s.deps.VKAccount, log, s.total)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if s.cfg.Provider.Name == config.ProviderWorkspace && s.deps.Captcha != nil {
+		solver := s.deps.Captcha
+		if target, ok := prov.(interface{ SetCaptchaSolver(provider.CaptchaSolver) }); ok {
+			target.SetCaptchaSolver(solver)
+		}
 	}
 	log.Infof("provider=%s", prov.Name())
 	getCreds := func(ctx context.Context, streamID int) (string, string, []string, error) {
@@ -72,6 +79,22 @@ func buildProvider(
 	total int,
 ) (provider.Provider, *vk.Account, error) {
 	switch cfg.Provider.Name {
+	case config.ProviderWorkspace:
+		if len(cfg.VK.Links) == 0 {
+			return nil, nil, fmt.Errorf("workspace: no guest links configured")
+		}
+		providers := make([]provider.Provider, 0, len(cfg.VK.Links))
+		for i, link := range cfg.VK.Links {
+			p, err := workspace.New(link, dialer, cfg.TURN.TransportUDP)
+			if err != nil {
+				return nil, nil, fmt.Errorf("workspace provider [%d]: %w", i, err)
+			}
+			providers = append(providers, p)
+		}
+		if len(providers) == 1 {
+			return providers[0], nil, nil
+		}
+		return multi.New(providers), nil, nil
 	case config.ProviderVK:
 		if len(cfg.VK.Links) == 0 {
 			return nil, nil, fmt.Errorf("vk: no links configured")

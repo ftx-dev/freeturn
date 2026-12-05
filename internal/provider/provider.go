@@ -28,3 +28,7 @@ var (
 	ErrBackoffActive  = errors.New("provider backoff active")
 	ErrFatalNoStreams = errors.New("provider fatal: no streams alive")
 )
+
+// CaptchaSolver отдаёт токен подтверждения капчи VK (error_code 14) по полям ответа
+// сервиса. Решает человек: хост показывает страницу VK, автоматического решения нет.
+type CaptchaSolver func(ctx context.Context, challenge map[string]any) (string, error)

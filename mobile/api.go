@@ -495,6 +495,7 @@ func startLocked(configJSON string, tunFD int, withTunnel bool) error {
 		Logger:    logger,
 		Observer:  observer{},
 		VKAccount: vkAccount,
+		Captcha:   solveCaptchaByHuman,
 		Options: session.Options{
 			// Сеть и квота TURN восстанавливаются дольше 15 с; остановку решает пользователь.
 			Traffic: true,

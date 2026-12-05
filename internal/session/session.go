@@ -14,6 +14,7 @@ import (
 	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
+	"github.com/samosvalishe/free-turn-proxy/internal/provider"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/tcprelay"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/udprelay"
@@ -90,6 +91,8 @@ func (o Options) withDefaults() Options {
 }
 
 type Deps struct {
+	// Captcha - решение капчи VK человеком (гости VK WorkSpace); nil - капча = ошибка.
+	Captcha     provider.CaptchaSolver
 	Logger      logx.Logger
 	Observer    Observer
 	VKAccount   *vk.Account
