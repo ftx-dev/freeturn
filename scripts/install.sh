@@ -635,7 +635,7 @@ server_argv() {
     if [ "$OBF_PROFILE" != none ]; then printf '%s\n' -obf-profile "$OBF_PROFILE" -obf-key "$OBF_KEY"; fi
     # shellcheck disable=SC2086
     if [ "$PROXY_MODE" = tcp ] && [ -n "$KCP_ARGS" ]; then printf '%s\n' $KCP_ARGS; fi
-    # Непустая ссылка Телемоста: сервер входит участником во встречу вместо UDP-прослушивания.
+    # Непустая ссылка Телемоста: сервер дополнительно входит участником во встречу (UDP-порт тоже слушается).
     if [ -n "$TELEMOST_LINK" ]; then printf '%s\n' -telemost-link "$TELEMOST_LINK"; fi
 }
 

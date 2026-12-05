@@ -125,6 +125,6 @@ type Server struct {
 	KCP         KCPOpts
 	ClientsFile string
 	// TelemostLink непустой - сервер входит участником во встречу Телемоста и
-	// туннелирует DTLS поверх goloom вместо UDP-прослушивания.
+	// туннелирует DTLS поверх goloom в дополнение к UDP-прослушиванию.
 	TelemostLink string
 }

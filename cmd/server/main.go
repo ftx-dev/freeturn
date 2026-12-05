@@ -64,20 +64,20 @@ func main() {
 	ctx, stop := shutdown.Watch(context.Background(), logger)
 	defer stop()
 
-	if cfg.TelemostLink != "" {
-		var db *clientsdb.DB
-		if cfg.ClientsFile != "" {
-			d, derr := clientsdb.New(cfg.ClientsFile)
-			if derr != nil {
-				logger.Errorf("Failed to open clients-file: %v", derr)
-				os.Exit(1)
-			}
-			d.StartHotReload(ctx, 10*time.Second)
-			db = d
-			logger.Infof("Client ID authorization enabled via %s", cfg.ClientsFile)
+	var db *clientsdb.DB
+	if cfg.ClientsFile != "" {
+		d, derr := clientsdb.New(cfg.ClientsFile)
+		if derr != nil {
+			logger.Errorf("Failed to open clients-file: %v", derr)
+			os.Exit(1)
 		}
-		serveTelemost(ctx, logger, db, cfg)
-		return
+		d.StartHotReload(ctx, 10*time.Second)
+		db = d
+		logger.Infof("Client ID authorization enabled via %s", cfg.ClientsFile)
+	}
+	// Телемост - дополнительный вход, UDP-порт для VK/OK/direct слушается как обычно.
+	if cfg.TelemostLink != "" {
+		go serveTelemost(ctx, logger, db, cfg)
 	}
 
 	addr, err := net.ResolveUDPAddr("udp", cfg.Proxy.Listen)
@@ -103,18 +103,6 @@ func main() {
 	})
 
 	logger.Infof("Listening on %s", cfg.Proxy.Listen)
-
-	var db *clientsdb.DB
-	if cfg.ClientsFile != "" {
-		d, err := clientsdb.New(cfg.ClientsFile)
-		if err != nil {
-			logger.Errorf("Failed to open clients-file: %v", err)
-			os.Exit(1)
-		}
-		d.StartHotReload(ctx, 10*time.Second)
-		db = d
-		logger.Infof("Client ID authorization enabled via %s", cfg.ClientsFile)
-	}
 
 	serve(ctx, logger, listener, db, cfg)
 }
@@ -273,7 +261,7 @@ func handleDTLSConn(ctx context.Context, logger logx.Logger, db *clientsdb.DB, d
 }
 
 // serveTelemost входит участником во встречу Телемоста и туннелирует DTLS поверх goloom.
-// v1: один клиент на встречу за раз - обслужив клиента, перезаходим для следующего.
+// Работает рядом с UDP-слушателем; клиенты встречи различаются по адресу участника.
 func serveTelemost(ctx context.Context, logger logx.Logger, db *clientsdb.DB, cfg *config.Server) {
 	bonds := &bond.Server{}
 	cert, err := dtlsdial.GenerateSelfSignedCert()
